@@ -3535,6 +3535,8 @@ function hookSettings() {
   sec.innerHTML = `
     <h3>ターボ・カスタムブロック</h3>
     <label class="chk"><input type="checkbox" id="extTurbo"> ターボモード（FPSを優先）</label>
+    <label class="chk"><input type="checkbox" id="extFull"> ブラウザのフル画面表示（周りのタブを隠す）</label>
+    <p class="note">Androidなどのブラウザで、アドレスバーやタブを隠して全画面で遊べます。画面を触ると切り替わります。iPhone のSafariは対応していません。</p>
     <p class="note">ONにするとシェーダーOFF・描画距離は最大4・草花を省略し、描画解像度を下げます。</p>
     <div class="ext-row" style="margin-top:6px">
       <button class="ext-btn" id="extOpenInv">インベントリを開く</button>
@@ -3572,6 +3574,7 @@ function hookSettings() {
   });
   buildQuickBar();
   document.getElementById('extTurbo').addEventListener('change', e => setTurbo(e.target.checked));
+  hookFullscreen();
   const tsel = document.getElementById('extTiltSel');
   const ssel = document.getElementById('extSnapSel');
   tsel.value = String(ext.tilt);
@@ -4693,3 +4696,33 @@ window.VoxelExt = {
 };
 
 })();
+
+// ---------- ブラウザのフル画面表示（設定から切り替え） ----------
+const FULL_KEY = 'voxelcraft_fullscreen_v1';
+function fsWanted() { try { return localStorage.getItem(FULL_KEY) === '1'; } catch (e) { return false; } }
+function fsSet(v) { try { localStorage.setItem(FULL_KEY, v ? '1' : '0'); } catch (e) {} }
+async function fsEnter() {
+  const el = document.documentElement;
+  if (!el.requestFullscreen || document.fullscreenElement) return;
+  try { await el.requestFullscreen({ navigationUI: 'hide' }); } catch (e) { try { await el.requestFullscreen(); } catch (x) {} }
+}
+async function fsExit() {
+  if (document.fullscreenElement && document.exitFullscreen) { try { await document.exitFullscreen(); } catch (e) {} }
+}
+function hookFullscreen() {
+  const box = document.getElementById('extFull');
+  if (!box) return;
+  const supported = !!document.documentElement.requestFullscreen;
+  if (!supported) { box.disabled = true; box.parentElement.title = 'この端末のブラウザは対応していません'; }
+  box.checked = fsWanted() || !!document.fullscreenElement;
+  box.addEventListener('change', async () => {
+    fsSet(box.checked);
+    if (box.checked) await fsEnter(); else await fsExit();
+    box.checked = !!document.fullscreenElement || box.checked;
+  });
+  document.addEventListener('fullscreenchange', () => { if (box) box.checked = !!document.fullscreenElement; });
+  // 前回フル画面にしていた場合は、最初に画面を触ったときに戻す（ブラウザの決まりで、操作のあとしか入れない）
+  if (supported && fsWanted()) {
+    document.addEventListener('pointerdown', () => { if (fsWanted()) fsEnter(); }, { once: true, capture: true });
+  }
+}

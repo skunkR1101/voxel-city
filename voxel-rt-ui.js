@@ -78,17 +78,17 @@ function injectCss() {
     '#rtCard .m{font-size:12px;color:#9fb3c8;line-height:1.6;margin:6px 0 0}' +
     '#rtCard .tp{display:block;width:100%;text-align:left;background:#1f2b38;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:8px;font-size:14px;margin-top:6px;cursor:pointer}' +
     '#rtChat{position:fixed;left:8px;bottom:72px;top:auto;width:min(380px,62vw);z-index:40;pointer-events:none;font:14px/1.5 system-ui,sans-serif}' +
-    '#rtChat .log{max-height:34vh;overflow-y:hidden;display:flex;flex-direction:column;overscroll-behavior:contain}' +
+    '#rtChat .log{max-height:34vh;min-height:120px;overflow-y:hidden;display:flex;flex-direction:column;overscroll-behavior:contain}' +
     '#rtChat .lw{display:flex;flex-direction:column;gap:2px;margin-top:auto}' +
     '#rtChat .ln{background:rgba(0,0,0,.45);color:#fff;border-radius:6px;padding:2px 8px;width:fit-content;max-width:100%;word-break:break-word;text-shadow:0 1px 2px #000}' +
     '#rtChat .ln.sys{color:#ffe600}' +
     '#rtChat form{display:none;pointer-events:auto;margin-top:6px}' +
     '#rtChat.on form{display:flex;gap:6px}' +
     '#rtChat .log{position:relative;pointer-events:none}' +
-    '#rtChat .sb{display:none;position:absolute;right:0;top:0;bottom:0;width:24px;touch-action:none;pointer-events:none}' +
-    '#rtChat.on .sb.show{display:block;pointer-events:auto}' +
-    '#rtChat .sb::before{content:"";position:absolute;right:9px;top:0;bottom:0;width:3px;border-radius:2px;background:rgba(255,255,255,.4)}' +
-    '#rtChat .sb .th{position:absolute;right:6px;top:0;width:9px;height:24px;border-radius:5px;background:rgba(255,255,255,.9)}' +
+    '#rtChat .sb{display:none;position:absolute;right:0;top:0;bottom:0;width:30px;touch-action:none;pointer-events:none}' +
+    '#rtChat.on .sb{display:block;pointer-events:auto}' +
+    '#rtChat .sb::before{content:"";position:absolute;right:12px;top:0;bottom:0;width:4px;border-radius:2px;background:rgba(255,255,255,.75)}' +
+    '#rtChat .sb .th{position:absolute;right:9px;top:0;width:10px;height:30px;border-radius:5px;background:rgba(255,255,255,.98);box-shadow:0 0 3px rgba(0,0,0,.5)}' +
     '#rtChat .ci{flex:1;min-width:0;min-height:38px;max-height:110px;overflow-y:auto;background:rgba(0,0,0,.6);color:#fff;border:1px solid rgba(255,255,255,.4);border-radius:6px;padding:7px;font-size:16px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere;outline:none;pointer-events:auto;touch-action:manipulation}' +
     '#rtChat .ci:empty:before{content:attr(data-ph);opacity:.55;pointer-events:none}' +
     '#rtChat .ci img{display:inline;width:1.5em;height:1.5em;vertical-align:-0.35em;margin:0 1px;object-fit:contain;user-select:none}' +
@@ -427,14 +427,15 @@ function buildTrack() {
   chatLog.appendChild(sb);
   const maxS = () => Math.max(1, chatLog.scrollHeight - chatLog.clientHeight);
   const sync = () => {
+    const on = !!chatBox && chatBox.classList.contains('on');
+    sb.classList.toggle('show', on);
+    if (!on) return;
     const sh = chatLog.scrollHeight, ch = chatLog.clientHeight;
-    const over = sh > ch + 2 && !!chatBox && chatBox.classList.contains('on');
-    sb.classList.toggle('show', over);
-    if (!over) return;
-    const tr = sb.clientHeight;
-    const h = Math.max(24, Math.round(tr * ch / sh));
+    const tr = sb.clientHeight || 1;
+    const over = sh > ch + 2;
+    const h = over ? Math.max(30, Math.round(tr * ch / sh)) : tr;   // 履歴が少ないときは、縦バーいっぱいのつまみ
     th.style.height = h + 'px';
-    th.style.top = Math.round((tr - h) * chatLog.scrollTop / maxS()) + 'px';
+    th.style.top = over ? Math.round((tr - h) * chatLog.scrollTop / maxS()) + 'px' : '0px';
   };
   chatLog.addEventListener('scroll', sync, { passive: true });
   let grab = null;
@@ -738,6 +739,8 @@ function buildCard() {
   nameIn = el('input'); nameIn.type = 'text'; nameIn.placeholder = 'プレイヤー';
   nameIn.value = readName();
   card.appendChild(nameIn);
+  nameIn.addEventListener('change', applyNameNow);
+  nameIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') applyNameNow(); });
 
   card.appendChild(el('div', 'm', '部屋ID（英数字・-・_　3〜32文字）'));
   roomIn = el('input'); roomIn.type = 'text'; roomIn.autocomplete = 'off'; roomIn.autocapitalize = 'off';
@@ -803,6 +806,21 @@ function teleportTo(id) {
 
 // ---------- 入る・出る ----------
 function currentName() { return cleanText(nameIn.value, L.NAME_MAX) || L.DEFAULT_NAME; }
+// 部屋に入っているときは、変えた名前をすぐ全員に送る（ブラウザを更新しなくてよい）
+function applyNameNow() {
+  const n = L.sanitizeName(currentName());
+  if (n === myName) return;
+  myName = n;
+  saveName(myName);
+  nameIn.value = myName;
+  if (room && player) {
+    const p = player.pos;
+    try {
+      room.ephemeral('pl:' + room.peerId, { n: myName, x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), yaw: +player.yaw.toFixed(3) });
+    } catch (e) {}
+    sysLine('名前を「' + myName + '」に変えました');
+  }
+}
 
 async function joinFromForm() {
   const roomId = roomIn.value.trim();
