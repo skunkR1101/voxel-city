@@ -1526,6 +1526,9 @@ function placeCellFrom(p) {
 
 // 傾いたブロックに当てたときは、そのブロックの角度と格子に吸着して置く（どの角度でも・設定に関係なく）
 function snapToTilt(p, n) {
+  // 格子の大きさは設定（1.0 / 0.5 / 0.25）に従う。フリー（0）のときは丸めない（以前は必ず1.0マスに丸めていた）
+  const g = ext.grid;
+  const rel = v => (g > 0 ? Math.round(v / g) * g : v);
   const T = p.ent.q.clone();
   const ref = new THREE.Vector3(p.ent.c[0], p.ent.c[1], p.ent.c[2]);
   const c = p.point.clone().addScaledVector(n, 0.5);
@@ -1536,7 +1539,7 @@ function snapToTilt(p, n) {
     const out = new THREE.Vector3();
     axes.forEach((a, i) => {
       const s = d.dot(a);
-      out.addScaledVector(a, alignN[i] > 0.5 ? s : Math.round(s));   // 面に垂直な向きは高さをそのまま、横は1マス単位
+      out.addScaledVector(a, alignN[i] > 0.5 ? s : rel(s));   // 面に垂直な向きは高さをそのまま、横は1マス単位
     });
     c.copy(out.add(ref));
   }
