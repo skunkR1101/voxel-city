@@ -1585,9 +1585,13 @@ function tiltPlacement(p) {
     if (ext.tilt === 0 && hit) return { c: [c.x, c.y, c.z], q: q0 };
   }
   if (ext.grid > 0 && snapOn()) {
-    c.x = snapC(c.x, ext.grid);
-    c.y = snapC(c.y, ext.grid);
-    c.z = snapC(c.z, ext.grid);
+    // 面に沿った2方向だけ格子に合わせ、面に垂直な向きは「面から離す量（off）」をそのまま使う。
+    // 3方向すべてを格子に合わせると、傾いたブロックが面から浮いたり埋まったりするため
+    const comps = [n.x, n.y, n.z], ax = ['x', 'y', 'z'];
+    const dom = comps.reduce((m, v, i) => (Math.abs(v) > Math.abs(comps[m]) ? i : m), 0);
+    const base = p.point.clone();
+    for (let i = 0; i < 3; i++) if (i !== dom) base[ax[i]] = snapC(base[ax[i]], ext.grid);
+    c.copy(base.addScaledVector(n, off));
   }
   return { c: [c.x, c.y, c.z], q };
 }
