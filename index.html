@@ -391,6 +391,16 @@ const BLOCK_INFO = {
 };
 
 const isTouch = window.matchMedia('(pointer: coarse)').matches || ('ontouchstart' in window);
+// 今どちらで操作しているか（直近の入力で決める）。タブレットにマウスをつないだとき、マウスでも視点操作できるようにするため
+let lastInputKind = '';
+window.addEventListener('pointerdown', e => { lastInputKind = e.pointerType === 'touch' ? 'touch' : 'mouse'; }, true);
+window.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') lastInputKind = 'mouse'; }, true);
+window.addEventListener('keydown', () => { lastInputKind = 'mouse'; }, true);
+function touchDevice() {
+  if (lastInputKind === 'mouse') return false;
+  if (lastInputKind === 'touch') return true;
+  return isTouch;
+}
 if (isTouch) document.body.classList.add('touch');
 document.getElementById('ovText').textContent = isTouch ? 'タップして開始' : 'クリックして開始';
 document.getElementById('ovHelp').style.display = isTouch ? 'none' : 'block';
@@ -2353,7 +2363,7 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 
 document.addEventListener('mousemove', e => {
   // 離したボタンの mouseup を取りこぼした場合に備えて、押していないのに続く長押し動作を止める
-  if (!isTouch) {
+  if (!touchDevice()) {
     if (acts.break && !(e.buttons & 1)) stopAct('break');
     if (acts.place && !(e.buttons & 2)) stopAct('place');
   }
@@ -2375,7 +2385,7 @@ window.addEventListener('mouseup', e => {
 window.addEventListener('blur', () => releaseActions());
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseActions(); });
 canvas.addEventListener('click', () => {
-  if (!isTouch && !document.pointerLockElement && !menuOpen) {
+  if (!touchDevice() && !document.pointerLockElement && !menuOpen) {
     const p = canvas.requestPointerLock && canvas.requestPointerLock();
     if (p && p.catch) p.catch(() => {});
   }
@@ -2386,7 +2396,7 @@ document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement) {
     paused = false;
     overlayEl.style.display = 'none';
-  } else if (!isTouch && started) {
+  } else if (!touchDevice() && started) {
     paused = true;
     overlayEl.style.display = 'flex';
     releaseActions();
@@ -2398,7 +2408,7 @@ function startGame() {
   started = true;
   paused = false;
   overlayEl.style.display = 'none';
-  if (!isTouch) {
+  if (!touchDevice()) {
     const p = canvas.requestPointerLock && canvas.requestPointerLock();
     if (p && p.catch) p.catch(() => {});
   }

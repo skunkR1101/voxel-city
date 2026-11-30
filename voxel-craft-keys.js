@@ -66,9 +66,7 @@ function stepSelect(sel, dir) {
 })();
 
 // タッチ端末ではポインターロックを使わない（要求すると、Chrome が「カーソルを表示するには…」の案内を毎回出すため）
-function touchDevice() {
-  return (typeof isTouch !== 'undefined' && !!isTouch) || (window.matchMedia && matchMedia('(pointer: coarse)').matches);
-}
+// touchDevice() は voxel-craft.html 側で定義（直近の入力がマウスなら false）
 function relock() {
   const cv = document.querySelector('canvas');
   if (cv && cv.requestPointerLock && playing() && !touchDevice()) {
@@ -87,6 +85,13 @@ function setCursorFree(v) {
     relock();
   }
 }
+// ゲーム画面をタップ・クリックしたら、入力欄（数値・チャットなど）の入力は終える。残ったままだと Tab などが効かなくなる
+document.addEventListener('pointerdown', e => {
+  const a = document.activeElement;
+  if (!a || a === document.body || !/INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
+  if (e.target && e.target.closest && e.target.closest('input, select, textarea, #rtChat, .ext-panel, #settings, #icPanel, #rmPanel, #rtEmoji, #rtCrop')) return;
+  a.blur();
+}, true);
 // カーソルを出している間や、チャット中は、ポインターロックが外れても「一時停止」の画面を出さない
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement) return;
@@ -106,8 +111,13 @@ window.addEventListener('keydown', e => {
     if (e.code === 'Escape') {
       e.target.blur();
       if (playing() && !cursorFree) relock();
+      return;
     }
-    return;
+    // Tab は、入力欄にフォーカスが残っていても、カーソルの切り替えに使う（入力欄から抜けてから切り替える）
+    if (e.code === 'Tab' && gameStarted() && !e.repeat) {
+      e.preventDefault();
+      e.target.blur();
+    } else return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
