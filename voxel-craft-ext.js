@@ -1580,14 +1580,14 @@ function tiltPlacement(p) {
       const out = new THREE.Vector3();
       axes.forEach((a, i) => {
         const s = d.dot(a);
-        out.addScaledVector(a, alignN[i] > 0.5 ? s : Math.round(s));   // 面の向きは高さをそのまま、横は1マス単位で揃える
+        out.addScaledVector(a, s);   // フリー：横は丸めず、面に合わせた位置のまま（以前は必ず1.0マスに丸めていた）
       });
       c.copy(out.add(ref));
     }
     const q0 = hit && ext.tilt === 0 ? T : new THREE.Quaternion();
     if (ext.tilt === 0 && hit) return { c: [c.x, c.y, c.z], q: q0 };
   }
-  if (ext.grid > 0 && snapOn()) {
+  if (ext.grid > 0) {   // 格子の大きさは吸着のON/OFFに関係なく効く（吸着は「隣の面に揃える」かどうかだけ）
     // 面に沿った2方向だけ格子に合わせ、面に垂直な向きは「面から離す量（off）」をそのまま使う。
     // 3方向すべてを格子に合わせると、傾いたブロックが面から浮いたり埋まったりするため
     const comps = [n.x, n.y, n.z], ax = ['x', 'y', 'z'];
