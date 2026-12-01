@@ -299,6 +299,8 @@ function cleanBlobs(live) {
     if (!live.has(k)) { blobLast.delete(k); blobDelOp(k).catch(() => {}); }
   }
 }
+// カスタムブロックの予備の控え（IndexedDB）。localStorage の内容が消えたり壊れたりしても、ここから戻せる
+const EXT_BACKUP = 'ext-backup';
 function saveExt() {
   try {
     const L = lightenDefs(ext.defs);
@@ -308,7 +310,8 @@ function saveExt() {
       tilt: ext.tilt, grid: ext.grid,
       water: { dim: ext.waterDim, tint: ext.waterTint }, light: { min: ext.lightMin }
     }));
-    cleanBlobs(L.live);
+    writeBlob(EXT_BACKUP, JSON.stringify({ defs: L.defs, categories: ext.categories, colorHistory: ext.colorHistory }));
+    cleanBlobs(new Set([...L.live, EXT_BACKUP]));
     return true;
   } catch (e) {
     toast('保存できませんでした（設定の保存領域がいっぱいです）');
@@ -353,7 +356,23 @@ async function importExtJson(json) {
     categories: s.categories, colorHistory: s.colorHistory, defs: L.defs, tilt: s.tilt, grid: s.grid,
     water: s.water, light: s.light
   }));
-  cleanBlobs(L.live);
+  writeBlob(EXT_BACKUP, JSON.stringify({ defs: L.defs, categories: s.categories, colorHistory: s.colorHistory }));
+  cleanBlobs(new Set([...L.live, EXT_BACKUP]));
+}
+// 起動時：本体（localStorage）に定義が無い・読めないときは、控え（IndexedDB）から戻す
+async function restoreDefsBackup() {
+  if (ext.defs.length) return;
+  let raw = null;
+  try { raw = await blobGet(EXT_BACKUP); } catch (e) { return; }
+  if (typeof raw !== 'string') return;
+  let b = null;
+  try { b = JSON.parse(raw); } catch (e) { return; }
+  if (!b || !Array.isArray(b.defs) || !b.defs.length) return;
+  ext.defs = b.defs;
+  if (Array.isArray(b.categories) && b.categories.length) ext.categories = b.categories;
+  if (Array.isArray(b.colorHistory)) ext.colorHistory = b.colorHistory.slice(0, 12);
+  saveExt();
+  setTimeout(() => toast(`カスタムブロック ${b.defs.length} 個を控えから戻しました`), 1500);
 }
 // 起動時：参照になっている中身を IndexedDB から戻す
 async function hydrateDefs() {
@@ -1761,6 +1780,8 @@ window.doPlace = function () {
   // 傾き・フリー配置（見た目のみ）
   const tp = tiltPlacement(p);
   const cc = tp.c;
+  // 【一時的な診断】傾き配置の格子・吸着・位置を表示する（原因の確認が終わったら削除する）
+  if (ext.tilt !== 0) toast(`診断: 格子${ext.grid} 吸着${snapOn() ? 'ON' : 'OFF'} 傾き${ext.tilt} 位置(${cc.map(v => v.toFixed(3)).join(', ')})`);
   const to = tiltOrientFor(rt && rt.def, p, tp);
   const stState = rt ? { color: rt.def.colorable ? colorForNew() : null, rot: to.rot } : null;
   const cell = [Math.floor(cc[0]), Math.floor(cc[1]), Math.floor(cc[2])];
@@ -4600,7 +4621,7 @@ function init() {
   buildAutoSyncSetting();
   buildViewSettings();
   applyViewPref();
-  hydrateReady = hydrateDefs().then(() => {
+  hydrateReady = restoreDefsBackup().then(() => hydrateDefs()).then(() => {
     // 中身を戻したあとは、しるしを作り直す（戻す前に作った古いしるしで照合すると、同じブロックを別物と判定して増えるため）
     if (window.VoxelCustom) for (const def of ext.defs) VoxelCustom.invalidate(def);
     for (const def of ext.defs) registerDef(def);
