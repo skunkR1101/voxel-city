@@ -653,6 +653,9 @@ async function registerDef(def) {
       const r = await loadModelObject(def.model.format, def.model.data, typeof def.texData === 'string' ? def.texData : null,
         typeof def.scale === 'number' ? def.scale : null, def.modelRot || 0, def.model, def.place || 'center');
       rt.template = r.root;
+      // 実際の大きさと中心（薄い板などは高さが1マスより低いので、傾けたときの位置はこの値で決める）
+      const bx = new THREE.Box3().setFromObject(r.root);
+      rt.bb = { sx: bx.max.x - bx.min.x, sy: bx.max.y - bx.min.y, sz: bx.max.z - bx.min.z, bc: bx.getCenter(new THREE.Vector3()) };
     } catch (err) {
       console.error(err);
       toast(`「${def.name}」のモデルを読み込めませんでした`);
@@ -1599,7 +1602,7 @@ function snapToTilt(p, n) {
 const SNAP_KEY = 'voxelcraft_snap_v1';
 function snapOn() { try { return localStorage.getItem(SNAP_KEY) !== '0'; } catch (e) { return true; } }
 function setSnapOn(v) { try { localStorage.setItem(SNAP_KEY, v ? '1' : '0'); } catch (e) {} }
-function tiltPlacement(p) {
+function tiltPlacement(p, bb) {
   const n = p.normal.clone().normalize();
   if (snapOn() && p.kind === 'tilt' && p.ent) return snapToTilt(p, n);
   const ang = THREE.MathUtils.degToRad(ext.tilt);
@@ -1616,7 +1619,10 @@ function tiltPlacement(p) {
   }
   const q = new THREE.Quaternion();
   if (ext.tilt !== 0) q.setFromAxisAngle(axis, ang);
-  const off = 0.5 * (Math.cos(ang) + Math.abs(Math.sin(ang)));   // 負の角度（逆向きの傾き）でも、面から浮かない・めり込まない
+  // 面から離す量：傾いたブロックの、面の法線方向の半分の大きさ（立方体は従来どおり。薄い板・高さの違うモデルも面にぴったり）
+  const dims = bb || { sx: 1, sy: 1, sz: 1 };
+  const ln = n.clone().applyQuaternion(q.clone().invert());
+  const off = 0.5 * (Math.abs(ln.x) * dims.sx + Math.abs(ln.y) * dims.sy + Math.abs(ln.z) * dims.sz);
   const c = p.point.clone().addScaledVector(n, off);
   if (ext.grid === 0 && snapOn()) {
     // フリー：当てた面の持ち主（普通のブロック・傾きブロック）の格子に合わせて、隙間なく繋げる
@@ -1707,11 +1713,20 @@ function makeTiltObject(id, st) {
   }
   return null;
 }
+// モデルの「中心」を傾けた位置に合わせるための、原点の移動量（中心 c に、モデルの実際の中心が来るように）
+function modelBB(id) {
+  const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
+  return (rt && rt.def && rt.def.kind === 'model' && rt.bb) ? rt.bb : null;
+}
+function modelShift(id, q) {
+  const bb = modelBB(id);
+  return bb ? bb.bc.clone().applyQuaternion(q).negate() : new THREE.Vector3();
+}
 function addTilt(id, c, q, st) {
   const made = makeTiltObject(id, st);
   if (!made) return false;
   const obj = made.obj;
-  const off = made.isModel ? new THREE.Vector3(0, -0.5, 0).applyQuaternion(q) : new THREE.Vector3();
+  const off = made.isModel ? modelShift(id, q) : new THREE.Vector3();
   obj.position.set(c[0] + off.x, c[1] + off.y, c[2] + off.z);
   obj.quaternion.copy(q);
   const ent = { id, c: [c[0], c[1], c[2]], q: q.clone(), st, obj, isModel: made.isModel };
@@ -1809,7 +1824,7 @@ window.doPlace = function () {
   }
 
   // 傾き・フリー配置（見た目のみ）
-  const tp = tiltPlacement(p);
+  const tp = tiltPlacement(p, modelBB(id));
   const cc = tp.c;
   // 【一時的な診断】傾き配置の格子・吸着・位置を表示する（原因の確認が終わったら削除する）
   if (ext.tilt !== 0) toast(`診断: 格子${ext.grid} 吸着${snapOn() ? 'ON' : 'OFF'} 傾き${ext.tilt} 位置(${cc.map(v => v.toFixed(3)).join(', ')})`);
@@ -2305,8 +2320,7 @@ function visualItems() {
     if (mz) { pz = -pz; q = mirrorQuat(q, 'z'); }
     const v = new THREE.Vector3(px, py, pz).applyQuaternion(R);
     const qq = R.clone().multiply(q);
-    if (isModelBlock) v.add(new THREE.Vector3(0, -0.5, 0).applyQuaternion(qq));
-    out.push({ p: [v.x, v.y, v.z], q: qq, id, st });
+    out.push({ p: [v.x, v.y, v.z], q: qq, id, st, isModel: !!isModelBlock });
   };
   for (let y = 0; y < c.sy; y++) for (let z = 0; z < c.sz; z++) for (let x = 0; x < c.sx; x++) {
     const i = x + z * c.sx + y * c.sx * c.sz;
@@ -2339,6 +2353,7 @@ function rebuildPasteVisual() {
     const im = new THREE.InstancedMesh(geo, mat, arr.length);
     arr.forEach((it, i) => {
       pos.set(it.p[0], it.p[1], it.p[2]);
+      if (it.isModel) pos.add(modelShift(it.id, it.q));
       m4.compose(pos, it.q, one);
       im.setMatrixAt(i, m4);
     });
@@ -2426,7 +2441,7 @@ function rebuildPaste() {
     const made = makeTiltObject(t.id, t.st);
     if (!made) continue;
     const o = made.obj;
-    const off = made.isModel ? new THREE.Vector3(0, -0.5, 0).applyQuaternion(t.q) : new THREE.Vector3();
+    const off = made.isModel ? modelShift(t.id, t.q) : new THREE.Vector3();
     o.position.set(t.c[0] + off.x, t.c[1] + off.y, t.c[2] + off.z);
     o.quaternion.copy(t.q);
     o.traverse(m => { if (m.isMesh) { m.material = m.material.clone(); m.material.transparent = true; m.material.opacity = 0.4; m.material.depthWrite = false; m.castShadow = false; } });
@@ -2648,7 +2663,7 @@ function updateGhost() {
       ghost.quaternion.identity();
     }
   } else {
-    const tp = tiltPlacement(p);
+    const tp = tiltPlacement(p, modelBB(id));
     valid = ext.grid !== 1 || !isSolidAt([Math.floor(tp.c[0]), Math.floor(tp.c[1]), Math.floor(tp.c[2])]);   // 細かい格子は壁を無視
     const gdef = isModelId(id) ? (defById(id) || defRT.get(id).def) : null;
     const to = tiltOrientFor(gdef, p, tp);

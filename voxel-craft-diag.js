@@ -116,12 +116,18 @@ function orientFor(def, p) {
   }
   return { rot: ext.rot, qb: null, model: true };
 }
+// モデルの中心を置く位置へ合わせる量（ext の modelShift と同じ考え方）
+function modelShiftD(id, q) {
+  const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
+  const bb = rt && rt.def && rt.def.kind === 'model' && rt.bb;
+  return bb ? bb.bc.clone().applyQuaternion(q).negate() : new THREE.Vector3(0, -0.5, 0).applyQuaternion(q);
+}
 function addVisual(r) {
   const F = frame(r.a);
   const st = r.st || {};
   const q = st.model ? F.q.clone().multiply(modelLocalQuat(st)) : F.q;
   const cc = centerOf(r, r.a);
-  if (st.model) cc.add(new THREE.Vector3(0, -0.5, 0).applyQuaternion(q));   // モデルは底面が面に接するように
+  if (st.model) cc.add(modelShiftD(r.id, q));
   if (!addTilt(r.id, [cc.x, cc.y, cc.z], q, r.st)) return false;
   const ent = tiltList[tiltList.length - 1];
   ent.diag = r.key;
@@ -387,7 +393,7 @@ VoxelExt.setPlaceHook((p, id) => {
   const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
   const o = orientFor(rt && rt.def, p);
   const fq = o.model ? F.q.clone().multiply(modelLocalQuat({ rot: o.rot, qb: o.qb })) : F.q;
-  const off = o.model ? new THREE.Vector3(0, -0.5, 0).applyQuaternion(fq) : new THREE.Vector3();
+  const off = o.model ? modelShiftD(id, fq) : new THREE.Vector3();
   const pos = cc.clone().add(off);
   const pp = player.pos;
   const blocked = recs.has(keyFor(a, c)) || isSolidAt3(cc) ||
