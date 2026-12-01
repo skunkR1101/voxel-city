@@ -2281,10 +2281,93 @@ function pasteOriginFor(base) {
   const offZ = pz > 0 ? D - 1 : 0;
   return [base[0] - offX, base[1], base[2] - offZ];
 }
+// 任意の角度（細かい角度：90°の倍数からのずれ）。90°の倍数だけのときは従来どおり、ブロックをマスに合わせて置く
+function pasteVisualMode() { const o = ext.pasteOpt; return !!(o.yawFine || o.pitchFine); }
+function pasteTotalDeg() {
+  const o = ext.pasteOpt;
+  return { yaw: (o.rot || 0) * 90 + (o.yawFine || 0), pitch: (o.pitch || 0) * 90 + (o.pitchFine || 0) };
+}
+const _VAX = new THREE.Vector3(1, 0, 0), _VAY = new THREE.Vector3(0, 1, 0);
+// 任意角度のとき、各ブロックの位置（基準のマスからの相対値）と向きを求める。
+// 順番は従来のペーストと同じ（反転 → 横回転 → 縦回転）。回転の向きも従来と同じ符号
+function visualItems() {
+  const c = ext.clip, o = ext.pasteOpt;
+  const td = pasteTotalDeg();
+  const qy = new THREE.Quaternion().setFromAxisAngle(_VAY, -td.yaw * Math.PI / 180);
+  const qx = new THREE.Quaternion().setFromAxisAngle(_VAX, -td.pitch * Math.PI / 180);
+  const R = qx.clone().multiply(qy);
+  const mx = !!o.mx !== (o.fl === 'x'), mz = !!o.mz !== (o.fl === 'z');
+  const cx = c.sx / 2, cz = c.sz / 2;
+  const out = [];
+  const place = (x, y, z, id, st, qOwn, isModelBlock) => {
+    let px = x - cx, py = y, pz = z - cz, q = qOwn;
+    if (mx) { px = -px; q = mirrorQuat(q, 'x'); }
+    if (mz) { pz = -pz; q = mirrorQuat(q, 'z'); }
+    const v = new THREE.Vector3(px, py, pz).applyQuaternion(R);
+    const qq = R.clone().multiply(q);
+    if (isModelBlock) v.add(new THREE.Vector3(0, -0.5, 0).applyQuaternion(qq));
+    out.push({ p: [v.x, v.y, v.z], q: qq, id, st });
+  };
+  for (let y = 0; y < c.sy; y++) for (let z = 0; z < c.sz; z++) for (let x = 0; x < c.sx; x++) {
+    const i = x + z * c.sx + y * c.sx * c.sz;
+    const id = c.ids[i];
+    if (id === AIR && !o.air) continue;
+    const st = c.sts[i] ? { color: c.sts[i].color, rot: c.sts[i].rot, qb: c.sts[i].qb || null } : null;
+    const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
+    const isModel = !!(rt && rt.def && rt.def.kind === 'model');
+    const qOwn = isModel ? modelQuat(st) : new THREE.Quaternion();
+    place(x + 0.5, y + 0.5, z + 0.5, id, st, qOwn, isModel);
+  }
+  for (const t of (c.objs || [])) {
+    const q = new THREE.Quaternion(t.q[0], t.q[1], t.q[2], t.q[3]);
+    place(t.c[0], t.c[1], t.c[2], t.id, t.st ? { ...t.st } : null, q, false);
+  }
+  return out;
+}
+// 任意角度のときのプレビュー（半透明の箱で、ペーストされる位置と向きを示す）
+function rebuildPasteVisual() {
+  const byId = new Map();
+  for (const it of visualItems()) {
+    if (!byId.has(it.id)) byId.set(it.id, []);
+    byId.get(it.id).push(it);
+  }
+  const geo = new THREE.BoxGeometry(1.002, 1.002, 1.002);
+  pasteGroup.userData.geo = geo;
+  const m4 = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), pos = new THREE.Vector3();
+  for (const [id, arr] of byId) {
+    const mat = new THREE.MeshBasicMaterial({ color: colorOfId(id), transparent: true, opacity: 0.38, depthWrite: false });
+    const im = new THREE.InstancedMesh(geo, mat, arr.length);
+    arr.forEach((it, i) => {
+      pos.set(it.p[0], it.p[1], it.p[2]);
+      m4.compose(pos, it.q, one);
+      im.setMatrixAt(i, m4);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    pasteGroup.add(im);
+  }
+}
+// 任意角度のペースト：傾いたブロックとして、見た目のみ置く（当たり判定なし。取り消せる）
+function pasteVisualHere(base) {
+  const adopt = window.VoxelDiag && VoxelDiag.adoptTilt;
+  const undo = [];
+  let n = 0;
+  for (const it of visualItems()) {
+    const cc = [base[0] + it.p[0], base[1] + it.p[1], base[2] + it.p[2]];
+    if (!addTilt(it.id, cc, it.q, it.st)) continue;
+    const ent = tiltList[tiltList.length - 1];
+    if (adopt) adopt(ent);
+    undo.push({ tiltEnt: ent });
+    n++;
+  }
+  pushUndo(undo);
+  const td = pasteTotalDeg();
+  toast(`${n} 個のブロックを傾けて貼り付けました（横 ${td.yaw}° ／ 縦 ${td.pitch}°）`);
+}
 function pasteHere() {
   if (!ext.clip) { toast('先にコピーしてください'); return; }
   const p = pickTarget();
   if (!p) { toast('ペースト先に向けて長押ししてください'); return; }
+  if (pasteVisualMode()) { pasteVisualHere(placeCellFrom(p)); return; }
   const a = pasteOriginFor(placeCellFrom(p));
   const { cells } = transformedCells();
   const changes = [];
@@ -2329,6 +2412,7 @@ function rebuildPaste() {
   if (pasteGroup.userData.geo) { pasteGroup.userData.geo.dispose(); pasteGroup.userData.geo = null; }
   pasteDirty = false;
   if (!ext.clip) return;
+  if (pasteVisualMode()) { rebuildPasteVisual(); return; }
   const cells = transformedCells().cells.filter(c => c.id !== AIR);
   const byId = new Map();
   for (const c of cells) {
@@ -2368,8 +2452,8 @@ function ensureRotBar() {
   d.className = 'tb';
   d.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:9;display:none;background:rgba(0,0,0,.75);' +
     'color:#fff;border-radius:8px;padding:6px 10px;font-size:13px;white-space:nowrap;font-family:sans-serif;touch-action:manipulation;text-align:center';
-  d.innerHTML = '横回転 <input id="prYaw" type="number" step="90" style="width:64px"> °　' +
-    '縦回転 <input id="prPitch" type="number" step="90" style="width:64px"> °　' +
+  d.innerHTML = '横回転 <input id="prYaw" type="number" step="any" style="width:72px"> °　' +
+    '縦回転 <input id="prPitch" type="number" step="any" style="width:72px"> °　' +
     '<label><input type="checkbox" id="prFlip"> 反転</label>' +
     '<div id="prNote" style="font-size:11px;opacity:.85"></div>';
   document.body.appendChild(d);
@@ -2388,14 +2472,21 @@ function snapQuarter(v) {
   return ((n % 4) + 4) % 4;
 }
 function rotBarNote(o) {
-  return '横 ' + (o.rot * 90) + '° ／ 縦 ' + (o.pitch * 90) + '°（ブロックは90°単位）／ 反転：' +
-    (o.fl ? (o.fl === 'x' ? '左右（X）' : '左右（Z）') : 'なし');
+  const td = pasteTotalDeg();
+  return '横 ' + td.yaw + '° ／ 縦 ' + td.pitch + '°' +
+    (pasteVisualMode() ? '（90°の倍数以外は、傾いた見た目のまま置きます）' : '（ブロックはマスに合わせて置きます）') +
+    ' ／ 反転：' + (o.fl ? (o.fl === 'x' ? '左右（X）' : '左右（Z）') : 'なし');
 }
 function applyRotBar() {
   const d = ensureRotBar();
   const o = ext.pasteOpt;
-  o.rot = snapQuarter(d.querySelector('#prYaw').value);
-  o.pitch = snapQuarter(d.querySelector('#prPitch').value);
+  // 入力した角度を、90°の倍数（マスに合わせる分）と、残りの細かい角度に分ける
+  const yIn = Number(d.querySelector('#prYaw').value) || 0, pIn = Number(d.querySelector('#prPitch').value) || 0;
+  const ys = Math.round(yIn / 90), ps = Math.round(pIn / 90);
+  o.rot = ((ys % 4) + 4) % 4;
+  o.yawFine = +(yIn - ys * 90).toFixed(3);
+  o.pitch = ((ps % 4) + 4) % 4;
+  o.pitchFine = +(pIn - ps * 90).toFixed(3);
   if (!d.querySelector('#prFlip').checked) o.fl = null;
   else if (!o.fl) {
     // 反転の向きは、チェックを入れた瞬間に向いている方向で決める（正面から見て左右を反転）
@@ -2405,7 +2496,7 @@ function applyRotBar() {
   d.querySelector('#prNote').textContent = rotBarNote(o);
 }
 function syncRotBar() {
-  const show = HOTBAR[selIdx] === T_PASTE_ROT && started && !menuOpen && !paused && !panelOpen;
+  const show = PASTE_TOOLS.includes(HOTBAR[selIdx]) && started && !menuOpen && !paused && !panelOpen;
   if (!show) {
     rotBarShown = false;
     if (rotBarEl) rotBarEl.style.display = 'none';
@@ -2414,12 +2505,13 @@ function syncRotBar() {
   const d = ensureRotBar();
   const hb = document.getElementById('hotbar');
   const top = hb ? hb.getBoundingClientRect().top : window.innerHeight - 80;
-  d.style.top = Math.max(4, top - 66) + 'px';
+  d.style.top = '8px';   // 画面の上の中央（ほかのボタンと重ならない位置）
+  void top;
   if (!rotBarShown) {
     // 持った瞬間に、今の設定を入力欄へ入れる
-    const o = ext.pasteOpt;
-    d.querySelector('#prYaw').value = String(o.rot * 90);
-    d.querySelector('#prPitch').value = String(o.pitch * 90);
+    const o = ext.pasteOpt, td = pasteTotalDeg();
+    d.querySelector('#prYaw').value = String(td.yaw);
+    d.querySelector('#prPitch').value = String(td.pitch);
     d.querySelector('#prFlip').checked = !!o.fl;
     d.querySelector('#prNote').textContent = rotBarNote(o);
   }
@@ -2475,14 +2567,14 @@ function updatePaste() {
   syncRotBar();
   syncEditBar();
   const id = HOTBAR[selIdx];
-  if (id !== T_PASTE || !ext.clip || menuOpen || paused || !started || panelOpen) {
+  if (!PASTE_TOOLS.includes(id) || !ext.clip || menuOpen || paused || !started || panelOpen) {
     pasteGroup.visible = false;
     return;
   }
   if (pasteDirty) rebuildPaste();
   const p = pickTarget();
   if (!p) { pasteGroup.visible = false; return; }
-  const a = pasteOriginFor(placeCellFrom(p));
+  const a = pasteVisualMode() ? placeCellFrom(p) : pasteOriginFor(placeCellFrom(p));
   pasteGroup.position.set(a[0], a[1], a[2]);
   pasteGroup.visible = true;
 }
