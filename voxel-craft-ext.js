@@ -4595,6 +4595,8 @@ function init() {
   buildDOM();
   buildBagPanel();
   loadExt();
+  // 【一時的な確認】この版のファイルが読み込まれたかを画面に出す（確認が終わったら削除する）
+  setTimeout(() => toast('確認：ext 版 2026-12-01c（傾き診断あり）'), 800);
   BLOCK_INFO[T_WAND] = { name: 'ステッキ', color: '#445566' };
   BLOCK_INFO[T_DROPPER] = { name: 'スポイト', color: '#445566' };
   BLOCK_INFO[T_FILL] = { name: 'フィル', color: '#445566' };
