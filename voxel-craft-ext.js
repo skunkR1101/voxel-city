@@ -48,7 +48,7 @@ const TOOLS = {
 };
 const isTool = id => (id >= T_WAND && id <= T_PHONE) || id === T_SHIP_MAKER || id === T_CANNON || id === T_ROAD_MAKER || id === T_IMG_CONV;
 const AIR_ID = 0;
-const ORIENT_NAMES = { fixed: '向き固定（ノーマル）', four: '4方向（かまど風）', free: '自由（原木・ボタン風）' };
+const ORIENT_NAMES = { fixed: '向き固定（ノーマル）', four: '4方向（かまど風）', free: '自由（原木・ボタン風）', random: 'ランダム軸' };
 
 const PRESET_NAMES = {
   none: 'なし（標準の音）', stone: '石', wood: '木', dirt: '土', grass: '草',
@@ -685,9 +685,38 @@ function modelQuat(st) {
   }
   return qY;
 }
+// ランダム軸：置く場所ごとに決まる、90°単位の回転（同じ場所なら、どの端末でも同じ向きになる）
+function randRotAt(x, y, z) {
+  let h = Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791);
+  h = Math.imul(h ^ (h >>> 13), 0x5bd1e995);
+  h ^= h >>> 15;
+  return (h >>> 0) % 4;
+}
+function randRotFor(p) {
+  const q = p.point.clone().addScaledVector(p.normal, 0.5);
+  return randRotAt(Math.floor(q.x), Math.floor(q.y), Math.floor(q.z));
+}
+// ランダム軸の立方体：面の模様を、回転（90°単位）してから貼る
+function emitCubeFaceRot(buf, x, y, z, f, ao, tint, rot) {
+  const nd = FACES[f];
+  const v0 = buf.p.length / 3;
+  const t = tint || [1, 1, 1];
+  let uv = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (let k = 0; k < (rot & 3); k++) uv = uv.map(([u, v]) => [1 - v, u]);
+  for (let i = 0; i < 4; i++) {
+    const c = nd.corners[i];
+    buf.p.push(x + c[0], y + c[1], z + c[2]);
+    buf.n.push(nd.n[0], nd.n[1], nd.n[2]);
+    buf.uv.push(uv[i][0], uv[i][1]);
+    buf.c.push(ao[i] * t[0], ao[i] * t[1], ao[i] * t[2]);
+  }
+  if (ao[0] + ao[2] > ao[1] + ao[3]) buf.i.push(v0, v0 + 1, v0 + 3, v0 + 1, v0 + 2, v0 + 3);
+  else buf.i.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
+}
 // 配置方式に応じた向きを決める
 function modelOrient(def, p) {
   const o = (def && def.orient) || 'fixed';
+  if (o === 'random' && p && p.normal) return { rot: randRotFor(p), qb: null };
   if (o === 'four') {
     // 4方向：モデルの正面（-Z）が設置した人の方を向く
     const k = ((Math.round((player.yaw + Math.PI) / (Math.PI / 2)) % 4) + 4) % 4;
@@ -1346,10 +1375,12 @@ window.buildMesh = function (e) {
       if (!buf) { buf = { p: [], n: [], uv: [], c: [], i: [] }; CB.set(t, buf); }
       const st = rt.def.colorable ? blockState.get(keyOf(wx, wy, wz)) : null;
       const tint = (st && st.color) ? hexToRgb(st.color) : [1, 1, 1];
+      const rnd = rt.def.orient === 'random' ? (((blockState.get(keyOf(wx, wy, wz)) || {}).rot) || 0) & 3 : -1;
       for (let f = 0; f < 6; f++) {
         const nt = P[pi + FACES[f].off];
         if (nt !== AIR && nt !== WATER && nt < CUSTOM_BASE) continue;
-        emitCubeFace(buf, x, y, z, f, computeAOExt(pi, f), tint);
+        if (rnd >= 0) emitCubeFaceRot(buf, x, y, z, f, computeAOExt(pi, f), tint, rnd);
+        else emitCubeFace(buf, x, y, z, f, computeAOExt(pi, f), tint);
       }
       continue;
     }
@@ -1770,7 +1801,7 @@ window.doPlace = function () {
       const o = modelOrient(rt.def, p);
       blockState.set(keyOf(cell[0], cell[1], cell[2]), { color: rt.def.colorable ? colorForNew() : null, rot: o.rot, qb: o.qb });
     } else if (rt) {
-      blockState.set(keyOf(cell[0], cell[1], cell[2]), { color: rt.def.colorable ? colorForNew() : null, rot: ext.rot });
+      blockState.set(keyOf(cell[0], cell[1], cell[2]), { color: rt.def.colorable ? colorForNew() : null, rot: rt.def.orient === 'random' ? randRotFor(p) : ext.rot });
     }
     if (rt && rt.def.colorable) pushHistory(ext.curColor);
     playPlace(id);
@@ -3209,6 +3240,7 @@ function fillImportForm() {
   document.getElementById('extBreakPreset').value = d.sounds.break.type === 'preset' ? d.sounds.break.key : 'none';
   document.getElementById('extPlacePreset').value = d.sounds.place.type === 'preset' ? d.sounds.place.key : 'none';
   document.getElementById('extOrient').value = d.orient;
+  document.getElementById('extOrientCube').value = d.orient === 'random' ? 'random' : 'fixed';
   document.getElementById('extModelRot').value = String(d.modelRot || 0);
   document.getElementById('extScaleMode').value = d.scaleMode;
   document.getElementById('extPlace').value = d.place || 'center';
@@ -3252,7 +3284,7 @@ async function saveDraft() {
       format: draft.model.format, data: draft.model.data,
       ...(draft.model.mtl !== undefined ? { mtl: draft.model.mtl, images: draft.model.images || {} } : {})
     } : null,
-    orient: draft.kind === 'model' ? draft.orient : undefined,
+    orient: draft.kind === 'model' ? draft.orient : (draft.orient === 'random' ? 'random' : undefined),
     modelRot: draft.kind === 'model' ? (draft.modelRot || 0) : undefined,
     place: draft.kind === 'model' ? (draft.place || 'center') : undefined,
     scale: draft.kind === 'model' ? (draft.resolvedScale ?? 1) : undefined,
@@ -3769,6 +3801,12 @@ function buildDOM() {
       </label>
     </div>
     <div id="extCubeSec" class="ext-row" style="margin-top:10px">
+      <label style="width:100%">配置方式（立方体）
+        <select class="ext-input" id="extOrientCube">
+          <option value="fixed">向き固定（ノーマル）</option>
+          <option value="random">ランダム軸（模様をばらつかせる）</option>
+        </select>
+      </label>
       <button class="ext-btn" id="extSkinOpen">スキンを描く・編集</button>
       <button class="ext-btn sub" id="extPngOpen">PNGを読み込む</button>
       <button class="ext-btn sub" id="extPngBulk">PNGを複数選択（一括作成）</button>
@@ -3792,6 +3830,7 @@ function buildDOM() {
             <option value="fixed">向き固定（ノーマル）</option>
             <option value="four">4方向（かまど風）</option>
             <option value="free">自由（原木・ボタン風）</option>
+            <option value="random">ランダム軸</option>
           </select>
         </label>
       </div>
@@ -4037,6 +4076,7 @@ function wire() {
   document.getElementById('extGlow').addEventListener('change', e => { draft.glow = glowOf(e.target.value); e.target.value = String(draft.glow); });
   document.getElementById('extGlowDeep').addEventListener('change', e => { draft.glowDeep = glowDeepOf(e.target.value); e.target.value = String(draft.glowDeep); });
   document.getElementById('extOrient').addEventListener('change', e => { draft.orient = e.target.value; });
+  document.getElementById('extOrientCube').addEventListener('change', e => { draft.orient = e.target.value; });
   document.getElementById('extModelRot').addEventListener('change', async e => {
     draft.modelRot = Number(e.target.value) || 0;
     if (draft.model) await rebuildDraftTemplate();

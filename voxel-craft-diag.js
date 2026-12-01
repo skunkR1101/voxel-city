@@ -87,10 +87,42 @@ function keyFor(a, c) {
 // ============================================================
 // 2. 画面に出す・消す
 // ============================================================
+// モデルの向き（配置方式）：角度の格子の向き × モデル自身の向き。立方体はそのまま
+function modelLocalQuat(st) {
+  const qY = new THREE.Quaternion().setFromAxisAngle(UP, ((st && st.rot) || 0) * Math.PI / 2);
+  if (st && st.qb) return new THREE.Quaternion(st.qb[0], st.qb[1], st.qb[2], st.qb[3]).multiply(qY);
+  return qY;
+}
+function randRotAt(x, y, z) {
+  let h = Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791);
+  h = Math.imul(h ^ (h >>> 13), 0x5bd1e995);
+  h ^= h >>> 15;
+  return (h >>> 0) % 4;
+}
+function orientFor(def, p) {
+  if (!(def && def.kind === 'model')) return { rot: ext.rot, qb: null, model: false };
+  const o = def.orient || 'fixed';
+  if (o === 'four') {
+    const k = ((Math.round((player.yaw + Math.PI) / (Math.PI / 2)) % 4) + 4) % 4;   // 設置した人の方を向く
+    return { rot: k, qb: null, model: true };
+  }
+  if (o === 'free' && p && p.normal) {
+    const q = new THREE.Quaternion().setFromUnitVectors(UP, p.normal.clone().normalize());
+    return { rot: ext.rot, qb: [q.x, q.y, q.z, q.w], model: true };
+  }
+  if (o === 'random' && p && p.point && p.normal) {
+    const q = p.point.clone().addScaledVector(p.normal, 0.5);
+    return { rot: randRotAt(Math.floor(q.x), Math.floor(q.y), Math.floor(q.z)), qb: null, model: true };
+  }
+  return { rot: ext.rot, qb: null, model: true };
+}
 function addVisual(r) {
   const F = frame(r.a);
+  const st = r.st || {};
+  const q = st.model ? F.q.clone().multiply(modelLocalQuat(st)) : F.q;
   const cc = centerOf(r, r.a);
-  if (!addTilt(r.id, [cc.x, cc.y, cc.z], F.q, r.st)) return false;
+  if (st.model) cc.add(new THREE.Vector3(0, -0.5, 0).applyQuaternion(q));   // モデルは底面が面に接するように
+  if (!addTilt(r.id, [cc.x, cc.y, cc.z], q, r.st)) return false;
   const ent = tiltList[tiltList.length - 1];
   ent.diag = r.key;
   r.ent = ent;
@@ -232,7 +264,7 @@ function placeDiag(id, a) {
   if (id >= CUSTOM_BASE && (!rt || !rt.ready)) return;
   const r = {
     key, id, a, i: c.i, j: c.j, k: c.k, g: c.g, ts: (LIVE.nowTs()),
-    st: rt ? { color: rt.def.colorable ? ext.curColor : null, rot: ext.rot } : null,
+    st: rt ? (() => { const o = orientFor(rt.def, p); return { color: rt.def.colorable ? ext.curColor : null, rot: o.rot, qb: o.qb, model: o.model }; })() : null,
     h: rt ? VoxelCustom.publishDef(rt.def) : null
   };
   if (!addVisual(r)) { toast('このブロックは斜めには置けません'); return; }
@@ -353,13 +385,14 @@ VoxelExt.setPlaceHook((p, id) => {
   const cc = centerOf(c, a);
   const F = frame(a);
   const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
-  const isModel = !!(rt && rt.def.kind === 'model');
-  const off = isModel ? new THREE.Vector3(0, -0.5, 0).applyQuaternion(F.q) : new THREE.Vector3();
+  const o = orientFor(rt && rt.def, p);
+  const fq = o.model ? F.q.clone().multiply(modelLocalQuat({ rot: o.rot, qb: o.qb })) : F.q;
+  const off = o.model ? new THREE.Vector3(0, -0.5, 0).applyQuaternion(fq) : new THREE.Vector3();
   const pos = cc.clone().add(off);
   const pp = player.pos;
   const blocked = recs.has(keyFor(a, c)) || isSolidAt3(cc) ||
     (Math.abs(cc.x - pp.x) < 0.9 && Math.abs(cc.z - pp.z) < 0.9 && cc.y + 0.5 > pp.y && cc.y - 0.5 < pp.y + 1.8);
-  return { pos, q: F.q, valid: !blocked };
+  return { pos, q: fq, valid: !blocked };
 });
 function isSolidAt3(v) {
   const x = Math.floor(v.x), y = Math.floor(v.y), z = Math.floor(v.z);
