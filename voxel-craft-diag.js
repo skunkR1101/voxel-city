@@ -60,9 +60,16 @@ function frame(a) {
     q: new THREE.Quaternion().setFromAxisAngle(UP, -t)     // ブロックの向き（格子に合わせる）
   };
 }
-function cellOf(p, a) {
+// 格子の大きさ（ext の格子設定：1.0 / 0.5 / 0.25 / 0＝フリー）。斜めの置き方も、この設定に従う
+function gridNow() { return typeof ext.grid === 'number' ? ext.grid : 1; }
+// 置く位置（中心から0.5を引いた値）を、格子に合わせる。g=1 は従来どおり（マスの中に入る位置）
+function cellOf(p, a, g) {
   const F = frame(a);
-  return { i: Math.floor(p.dot(F.u)), j: Math.floor(p.dot(F.v)), k: Math.floor(p.y) };
+  const du = p.dot(F.u), dv = p.dot(F.v), dy = p.y;
+  if (g === undefined || g === 1) return { i: Math.floor(du), j: Math.floor(dv), k: Math.floor(dy), g: 1 };
+  if (g === 0) return { i: du - 0.5, j: dv - 0.5, k: dy - 0.5, g: 0 };          // フリー：格子に合わせない
+  const sn = x => Math.round((x - 0.5) / g) * g;                                 // 0.5 / 0.25：中心が格子の線に乗る
+  return { i: sn(du), j: sn(dv), k: sn(dy), g };
 }
 function centerOf(c, a) {
   const F = frame(a);
@@ -71,7 +78,11 @@ function centerOf(c, a) {
     .addScaledVector(F.v, c.j + 0.5)
     .add(new THREE.Vector3(0, c.k + 0.5, 0));
 }
-function keyFor(a, c) { return Number(a).toFixed(2) + '|' + c.i + ',' + c.j + ',' + c.k; }
+function keyFor(a, c) {
+  const g = c.g === undefined ? 1 : c.g;
+  const f = x => (g === 1 ? String(x) : Number(x).toFixed(3));
+  return Number(a).toFixed(2) + '|' + f(c.i) + ',' + f(c.j) + ',' + f(c.k) + (g === 1 ? '' : '@' + g);
+}
 
 // ============================================================
 // 2. 画面に出す・消す
@@ -131,12 +142,12 @@ const dgTombs = new Map();    // 部屋で壊したもの key -> { ts, room }（
 let dgScope = null;
 function save() {
   if (!diagLoaded) return;
-  const list = [...locRecs.values()].map(r => ({ key: r.key, id: r.id, h: r.h, a: r.a, i: r.i, j: r.j, k: r.k, st: r.st, ts: r.ts }));
+  const list = [...locRecs.values()].map(r => ({ key: r.key, id: r.id, h: r.h, a: r.a, i: r.i, j: r.j, k: r.k, g: r.g, st: r.st, ts: r.ts }));
   writeStore(KEY, JSON.stringify(list));
 }
-function dgSig(o) { return JSON.stringify([o.h || null, o.h ? null : (o.id ?? null), o.a, o.i, o.j, o.k, o.st || null]); }
+function dgSig(o) { return JSON.stringify([o.h || null, o.h ? null : (o.id ?? null), o.a, o.i, o.j, o.k, o.g ?? 1, o.st || null]); }
 function sendRec(r) {
-  const v = { a: r.a, i: r.i, j: r.j, k: r.k, st: r.st, ts: r.ts };
+  const v = { a: r.a, i: r.i, j: r.j, k: r.k, g: r.g ?? 1, st: r.st, ts: r.ts };
   if (r.h) v.h = r.h; else v.id = r.id;
   LIVE.send('dg:' + r.key, v);
 }
@@ -165,7 +176,7 @@ function dgApply(key, val, s) {
   }
   if (cur) { removeVisual(cur); recs.delete(key); }
   dgLog('受け取り ' + key.slice(0, 24) + '（' + (v.h ? '自作ブロック' : '標準ブロック ' + v.id) + '）');
-  showRec({ key, id: v.id, h: v.h || null, a: Number(v.a), i: v.i, j: v.j, k: v.k, st: v.st || null, ts: val.ts || 0, src: s, sig: dgSig(v) });
+  showRec({ key, id: v.id, h: v.h || null, a: Number(v.a), i: v.i, j: v.j, k: v.k, g: v.g ?? 1, st: v.st || null, ts: val.ts || 0, src: s, sig: dgSig(v) });
 }
 // 部屋の記録と食い違うものを直す：部屋の記録（kv）を正とする
 function dgSync() {
@@ -205,7 +216,7 @@ function placeDiag(id, a) {
   const p = pickTarget();
   if (!p) return;
   const q = p.point.clone().addScaledVector(p.normal, 0.5);
-  const c = cellOf(q, a);
+  const c = cellOf(q, a, gridNow());
   const key = keyFor(a, c);
   if (recs.has(key)) { toast('ここにはもうブロックがあります'); return; }
   const cc = centerOf(c, a);
@@ -220,7 +231,7 @@ function placeDiag(id, a) {
   const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
   if (id >= CUSTOM_BASE && (!rt || !rt.ready)) return;
   const r = {
-    key, id, a, i: c.i, j: c.j, k: c.k, ts: (LIVE.nowTs()),
+    key, id, a, i: c.i, j: c.j, k: c.k, g: c.g, ts: (LIVE.nowTs()),
     st: rt ? { color: rt.def.colorable ? ext.curColor : null, rot: ext.rot } : null,
     h: rt ? VoxelCustom.publishDef(rt.def) : null
   };
@@ -258,13 +269,13 @@ function dropDiagKey(key) {
 function snapshotDiag(key) {
   const r = recs.get(key);
   if (!r) return null;
-  return { key: r.key, id: r.id, h: r.h || null, a: r.a, i: r.i, j: r.j, k: r.k, st: r.st || null };
+  return { key: r.key, id: r.id, h: r.h || null, a: r.a, i: r.i, j: r.j, k: r.k, g: r.g ?? 1, st: r.st || null };
 }
 // 元に戻す：消した斜めブロックを、同じ記録（同じキー）で置き直す
 function restoreDiag(v) {
   if (!v || typeof v.key !== 'string') return false;
   if (recs.has(v.key)) dropDiagKey(v.key);
-  const r = { key: v.key, id: v.id, h: v.h || null, a: v.a, i: v.i, j: v.j, k: v.k, st: v.st || null, ts: LIVE.nowTs() };
+  const r = { key: v.key, id: v.id, h: v.h || null, a: v.a, i: v.i, j: v.j, k: v.k, g: v.g ?? 1, st: v.st || null, ts: LIVE.nowTs() };
   r.src = dgScopeNow();
   r.own = r.src !== 'local';
   r.sig = dgSig(r);
@@ -338,7 +349,7 @@ VoxelExt.setPlaceHook((p, id) => {
   const a = diagPlan(p);
   if (a === null) return null;
   const q = p.point.clone().addScaledVector(p.normal, 0.5);
-  const c = cellOf(q, a);
+  const c = cellOf(q, a, gridNow());
   const cc = centerOf(c, a);
   const F = frame(a);
   const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
