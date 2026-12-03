@@ -39,7 +39,7 @@ const LIVE = (() => {
 })();
 
 // ext.js の内部の名前を、window.VoxelExt から受け取る（ext.js は外から見えないため）
-const { CUSTOM_BASE, ext, defRT, tiltList, addTilt, removeTilt, pickTarget, pushHistory, isTool } = window.VoxelExt;
+const { CUSTOM_BASE, ext, defRT, tiltList, addTilt, removeTilt, pickTarget, pushHistory, isTool, snapOn, wholeCell } = window.VoxelExt;
 
 const KEY = 'voxelcraft_diag_v1';
 const DEG_KEY = 'voxelcraft_diag_deg';
@@ -70,6 +70,28 @@ function cellOf(p, a, g) {
   if (g === 0) return { i: du - 0.5, j: dv - 0.5, k: dy - 0.5, g: 0 };          // フリー：格子に合わせない
   const sn = x => Math.round((x - 0.5) / g) * g;                                 // 0.5 / 0.25：中心が格子の線に乗る
   return { i: sn(du), j: sn(dv), k: sn(dy), g };
+}
+// 吸着ONのとき：当てたブロックの列に揃える（面の端を狙っても半マスずれない）。
+// 当てたのが斜めのブロックなら、そのブロックの格子に揃える（角度も同じ）。
+// 吸着OFFのとき、フリーのときは従来どおり cellOf で格子に合わせる。
+function diagCellFor(p, a, q) {
+  const g = gridNow();
+  if (!snapOn() || g === 0) return cellOf(q, a, g);
+  let ref = null;
+  if (p.kind === 'tilt' && p.ent) {
+    const rec = p.ent.diag ? recs.get(p.ent.diag) : null;
+    ref = rec ? centerOf(rec, rec.a) : new THREE.Vector3(p.ent.c[0], p.ent.c[1], p.ent.c[2]);
+  } else if (p.kind === 'vox' && p.h) {
+    ref = new THREE.Vector3(p.h.x + 0.5, p.h.y + 0.5, p.h.z + 0.5);
+  }
+  if (!ref) return cellOf(q, a, g);
+  const F = frame(a);
+  const d = q.clone().sub(ref);
+  const cc = ref.clone()
+    .addScaledVector(F.u, wholeCell(d.dot(F.u)))
+    .addScaledVector(F.v, wholeCell(d.dot(F.v)))
+    .add(new THREE.Vector3(0, wholeCell(d.y), 0));
+  return { i: cc.dot(F.u) - 0.5, j: cc.dot(F.v) - 0.5, k: cc.y - 0.5, g };
 }
 function centerOf(c, a) {
   const F = frame(a);
@@ -254,7 +276,7 @@ function placeDiag(id, a) {
   const p = pickTarget();
   if (!p) return;
   const q = p.point.clone().addScaledVector(p.normal, 0.5);
-  const c = cellOf(q, a, gridNow());
+  const c = diagCellFor(p, a, q);
   const key = keyFor(a, c);
   if (recs.has(key)) { toast('ここにはもうブロックがあります'); return; }
   const cc = centerOf(c, a);
@@ -387,7 +409,7 @@ VoxelExt.setPlaceHook((p, id) => {
   const a = diagPlan(p);
   if (a === null) return null;
   const q = p.point.clone().addScaledVector(p.normal, 0.5);
-  const c = cellOf(q, a, gridNow());
+  const c = diagCellFor(p, a, q);
   const cc = centerOf(c, a);
   const F = frame(a);
   const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;

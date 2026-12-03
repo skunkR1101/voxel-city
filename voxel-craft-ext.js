@@ -1578,10 +1578,17 @@ function placeCellFrom(p) {
 }
 
 // 傾いたブロックに当てたときは、そのブロックの角度と格子に吸着して置く（どの角度でも・設定に関係なく）
+// 1マス単位に丸める（ちょうど半分のときは中心側＝元のブロックの列に残す）
+function wholeCell(s) {
+  const a = Math.floor(Math.abs(s) + 0.5 - 1e-9);
+  return s < 0 ? -a : a;
+}
 function snapToTilt(p, n) {
   // 格子の大きさは設定（1.0 / 0.5 / 0.25）に従う。フリー（0）のときは丸めない（以前は必ず1.0マスに丸めていた）
   const g = ext.grid;
-  const rel = v => (g > 0 ? Math.round(v / g) * g : v);
+  // 吸着ON：当てた面のブロックの「列」に揃える（1マス単位。面の端を狙っても半マスずれない）。
+  // 0.5 / 0.25 の細かい格子は吸着OFFのときに使う。フリー（0）は丸めない。
+  const rel = v => (g > 0 ? wholeCell(v) : v);
   const T = p.ent.q.clone();
   const ref = new THREE.Vector3(p.ent.c[0], p.ent.c[1], p.ent.c[2]);
   const c = p.point.clone().addScaledVector(n, 0.5);
@@ -1605,6 +1612,11 @@ function setSnapOn(v) { try { localStorage.setItem(SNAP_KEY, v ? '1' : '0'); } c
 function tiltPlacement(p, bb) {
   const n = p.normal.clone().normalize();
   if (snapOn() && p.kind === 'tilt' && p.ent) return snapToTilt(p, n);
+  // 普通のブロックの面に、傾けずに細かく置くとき（吸着ON）も、その面のブロックの列に揃える
+  if (snapOn() && p.kind === 'vox' && p.h && ext.tilt === 0 && ext.grid > 0) {
+    const cell = { kind: 'tilt', point: p.point, normal: n, ent: { c: [p.h.x + 0.5, p.h.y + 0.5, p.h.z + 0.5], q: new THREE.Quaternion() } };
+    return snapToTilt(cell, n);
+  }
   const ang = THREE.MathUtils.degToRad(ext.tilt);
   const up = new THREE.Vector3(0, 1, 0);
   let axis;
@@ -4875,7 +4887,7 @@ async function applyRemoteExt(text) {
 window.VoxelExt = {
   T_TRAFFIC, T_CROWD, T_SOUND, T_PHONE, T_SHIP_MAKER, T_CANNON, T_ROAD_MAKER, TOOLS, CUSTOM_BASE, CUSTOM_MAX, ext, defRT, blockState, tiltList,
   keyOf, nextId, saveExt, applyRemoteState, stateOf, remeshAt, renderInventory, addTilt, removeTilt, pickTarget, pushHistory, isTool, registerDef, refreshHotbarVisuals, fullExtJson, importExtJson, blobGet, blobPut: blobWriteOp, blobDel: blobDelOp, setPlaceHook,
-  applyRemoteExt, hydrated: () => hydrateReady, makeModelInstance,
+  applyRemoteExt, hydrated: () => hydrateReady, snapOn, wholeCell, makeModelInstance,
   // ステッキで始点と終点を選び終えているときの範囲（利益地点の設定に使う）。選んでいなければ null
   wandRange: () => { if (wand.stage !== 2) return null; const b = selBounds(); return b ? { min: b.min.slice(), max: b.max.slice() } : null; }
 };
