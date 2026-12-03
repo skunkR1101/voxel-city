@@ -2318,9 +2318,18 @@ function visualItems() {
     let px = x - cx, py = y, pz = z - cz, q = qOwn;
     if (mx) { px = -px; q = mirrorQuat(q, 'x'); }
     if (mz) { pz = -pz; q = mirrorQuat(q, 'z'); }
-    const v = new THREE.Vector3(px, py, pz).applyQuaternion(R);
     const qq = R.clone().multiply(q);
-    out.push({ p: [v.x, v.y, v.z], q: qq, id, st, isModel: !!isModelBlock });
+    // 箱（プレビュー）は、セルの中心に置く
+    const box = new THREE.Vector3(px, py, pz).applyQuaternion(R);
+    let p = box;
+    if (isModelBlock) {
+      // モデルは通常の設置と同じく「セルの底面中心」が原点。addTilt は原点を
+      // バウンディング中心のぶんだけずらすので、渡す位置はバウンディング中心にする。
+      // （以前はセル中心を渡していたため、モデルがセルの半分ほど浮いていた）
+      const anchor = new THREE.Vector3(px, py - 0.5, pz).applyQuaternion(R);
+      p = anchor.sub(modelShift(id, qq));
+    }
+    out.push({ p: [p.x, p.y, p.z], box: [box.x, box.y, box.z], q: qq, id, st, isModel: !!isModelBlock });
   };
   for (let y = 0; y < c.sy; y++) for (let z = 0; z < c.sz; z++) for (let x = 0; x < c.sx; x++) {
     const i = x + z * c.sx + y * c.sx * c.sz;
@@ -2352,8 +2361,7 @@ function rebuildPasteVisual() {
     const mat = new THREE.MeshBasicMaterial({ color: colorOfId(id), transparent: true, opacity: 0.38, depthWrite: false });
     const im = new THREE.InstancedMesh(geo, mat, arr.length);
     arr.forEach((it, i) => {
-      pos.set(it.p[0], it.p[1], it.p[2]);
-      if (it.isModel) pos.add(modelShift(it.id, it.q));
+      pos.set(it.box[0], it.box[1], it.box[2]);
       m4.compose(pos, it.q, one);
       im.setMatrixAt(i, m4);
     });
