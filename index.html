@@ -579,6 +579,22 @@ function growSpruce(tr, rng, put) {
 // ============================================================
 // チャンク単位のブロックデータ生成（nullは空気のみ）
 // ============================================================
+// 柱（チャンクの縦列）ごとの、周辺（木の樹冠が届く範囲）の最高地表。
+// 以前は地表より上のチャンクを1つずつ確認していた（1チャンクで1296回の地形計算）。同じ柱の上の全チャンクで1回にまとめる。
+const canopyCache = new Map();
+function canopyTop(cx, cz) {
+  const k = (cx + 100000) * 200000 + (cz + 100000);
+  let v = canopyCache.get(k);
+  if (v !== undefined) return v;
+  const ox = cx * CS, oz = cz * CS;
+  let mx = -1e9;
+  for (let z = -10; z < 26; z++) for (let x = -10; x < 26; x++) {
+    const h = surfaceHeight(ox + x, oz + z);
+    if (h > mx) mx = h;
+  }
+  canopyCache.set(k, mx);
+  return mx;
+}
 function generateChunkData(cx, cy, cz) {
   const ox = cx * CS, oy = cy * CS, oz = cz * CS;
   const H = new Int32Array(256);
@@ -590,12 +606,7 @@ function generateChunkData(cx, cy, cz) {
   }
   // チャンクが地表より上なら、周辺の木の樹冠が届くかを確認して空判定
   if (oy > maxH) {
-    let mx = maxH;
-    for (let z = -10; z < 26; z++) for (let x = -10; x < 26; x++) {
-      const h = surfaceHeight(ox + x, oz + z);
-      if (h > mx) mx = h;
-    }
-    if (oy > mx + 22) return null;
+    if (oy > canopyTop(cx, cz) + 22) return null;
   }
 
   const d = new Uint16Array(4096);
@@ -1269,11 +1280,22 @@ function buildMesh(e) {
   const d = e.data;
 
   // パディング付きの配列を作る（隣接チャンクの境界用）
+  // 隣の26チャンクは、必要になったときに1回だけ取得する（以前は境界のマス1つずつに getBlock を呼んでいた）。
+  // 結果は getBlock と同じ（世界の底より下は岩盤、データの無いチャンクは空気）。
+  const nbE = new Array(27);
   for (let pz = 0; pz < 18; pz++) for (let py = 0; py < 18; py++) for (let px = 0; px < 18; px++) {
     const lx = px - 1, ly = py - 1, lz = pz - 1;
     let t;
     if (lx >= 0 && lx < 16 && ly >= 0 && ly < 16 && lz >= 0 && lz < 16) t = d[lx + ly * 16 + lz * 256];
-    else t = getBlock(ox + lx, oy + ly, oz + lz);
+    else if (oy + ly <= BOTTOM) t = BEDROCK;
+    else {
+      const ax = lx < 0 ? -1 : (lx > 15 ? 1 : 0), ay = ly < 0 ? -1 : (ly > 15 ? 1 : 0), az = lz < 0 ? -1 : (lz > 15 ? 1 : 0);
+      const si = (ax + 1) + (ay + 1) * 3 + (az + 1) * 9;
+      let ne = nbE[si];
+      if (ne === undefined) ne = nbE[si] = getEntry(e.cx + ax, e.cy + ay, e.cz + az);
+      if (!ne.data) t = AIR;
+      else t = ne.data[(ox + lx - (e.cx + ax) * CS) + (oy + ly - (e.cy + ay) * CS) * 16 + (oz + lz - (e.cz + az) * CS) * 256];
+    }
     P[px + py * 18 + pz * 324] = t;
   }
 

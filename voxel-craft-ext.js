@@ -981,7 +981,7 @@ function lightOpaque(t) {
   return true;
 }
 function colTopOf(x, z) {
-  const k = x + ',' + z;
+  const k = (x + 100000) * 200000 + (z + 100000);   // 文字列より数値のキーの方が速い（同じ列は同じキー）
   let v = colTopCache.get(k);
   if (v !== undefined) return v;
   v = BOTTOM - 1;
@@ -999,31 +999,44 @@ function applyDarkness(bufs, ox, oy, oz) {
   const S = LIGHT_S, M = LIGHT_M, n = S * S * S;
   const lv = new Uint8Array(n), opq = new Uint8Array(n), wat = new Uint8Array(n);
   const ix = (x, y, z) => (x + M) + (y + M) * S + (z + M) * S * S;
+  // 周りの26チャンクのデータは、必要になったときに1回だけ取得する（以前は 32×32×32 マスを1つずつ getBlock していた）。
+  // 結果は getBlock と同じ（世界の底より下は岩盤、データの無いチャンクは空気）。
+  const cxC = ox / CS, cyC = oy / CS, czC = oz / CS;
+  const nbE = new Array(27);
+  const blkAt = (wx, wy, wz) => {
+    if (wy <= BOTTOM) return BEDROCK;
+    const ax = Math.floor((wx - ox) / CS), ay = Math.floor((wy - oy) / CS), az = Math.floor((wz - oz) / CS);
+    const si = (ax + 1) + (ay + 1) * 3 + (az + 1) * 9;
+    let ne = nbE[si];
+    if (ne === undefined) ne = nbE[si] = getEntry(cxC + ax, cyC + ay, czC + az);
+    if (!ne.data) return AIR;
+    return ne.data[(wx - (cxC + ax) * CS) + (wy - (cyC + ay) * CS) * 16 + (wz - (czC + az) * CS) * 256];
+  };
   let qh = 0, qt = 0;
   for (let z = -M; z < CS + M; z++) for (let x = -M; x < CS + M; x++) {
     const wx = ox + x, wz = oz + z;
     const top = colTopOf(wx, wz);
     for (let y = -M; y < CS + M; y++) {
       const i = ix(x, y, z);
-      const bt = getBlock(wx, oy + y, wz);
+      const bt = blkAt(wx, oy + y, wz);
       if (bt === WATER) wat[i] = 1;
       if (lightOpaque(bt)) { opq[i] = 1; continue; }
       if (oy + y > top) { lv[i] = 15; lightQ[qt++] = i; }
     }
   }
-  // 広がり（幅優先）
+  // 広がり（幅優先）。隣への広がりは、以前と同じ順番で行う
+  const spread = (nx, ny, nz, lvNext) => {
+    if (nx < 0 || ny < 0 || nz < 0 || nx >= S || ny >= S || nz >= S) return;
+    const j = nx + ny * S + nz * S * S;
+    if (opq[j] || lv[j] >= lvNext) return;
+    lv[j] = lvNext;
+    lightQ[qt++] = j;
+  };
   while (qh < qt) {
     const i = lightQ[qh++];
     const l = lv[i];
     if (l <= 1) continue;
     const xi = i % S, yi = Math.floor(i / S) % S, zi = Math.floor(i / (S * S));
-    const spread = (nx, ny, nz, lvNext) => {
-      if (nx < 0 || ny < 0 || nz < 0 || nx >= S || ny >= S || nz >= S) return;
-      const j = nx + ny * S + nz * S * S;
-      if (opq[j] || lv[j] >= lvNext) return;
-      lv[j] = lvNext;
-      lightQ[qt++] = j;
-    };
     spread(xi + 1, yi, zi, l - 1);
     spread(xi - 1, yi, zi, l - 1);
     spread(xi, yi, zi + 1, l - 1);
@@ -1031,6 +1044,9 @@ function applyDarkness(bufs, ox, oy, oz) {
     spread(xi, yi + 1, zi, l - 1);
     spread(xi, yi - 1, zi, l === 15 ? 15 : l - 1);     // 真下への空の光は弱まらない
   }
+  // 光の段階ごとの明るさは、先に表（0〜15）にしておく（頂点ごとの計算を減らす。値は同じ）
+  const multTab = new Float64Array(16);
+  for (let k = 0; k < 16; k++) multTab[k] = lightMultOf(k);
   for (const buf of bufs) {
     const p = buf.p, c = buf.c, nrm = buf.n;
     const hasN = !!nrm && nrm.length === p.length;
@@ -1044,7 +1060,7 @@ function applyDarkness(bufs, ox, oy, oz) {
       const cz = Math.floor(p[v + 2] + (hasN ? nrm[v + 2] * 0.5 : 0));
       const inside = cx >= -M && cx < CS + M && cy >= -M && cy < CS + M && cz >= -M && cz < CS + M;
       const fi = inside ? ix(cx, cy, cz) : -1;
-      const m = inside ? lightMultOf(lv[fi]) : 1;
+      const m = inside ? multTab[lv[fi]] : 1;
       if (perVertex) {
         buf.d[v / 3] = m;
         buf.w[v / 3] = inside && wat[fi] ? 1 : 0;
@@ -1296,11 +1312,22 @@ window.buildMesh = function (e) {
   const ox = e.cx * CS, oy = e.cy * CS, oz = e.cz * CS;
   const d = e.data;
 
+  // 隣の26チャンクは、必要になったときに1回だけ取得する（以前は境界のマス1つずつに getBlock を呼んでいた）。
+  // 結果は getBlock と同じ（世界の底より下は岩盤、データの無いチャンクは空気）。
+  const nbE = new Array(27);
   for (let pz = 0; pz < 18; pz++) for (let py = 0; py < 18; py++) for (let px = 0; px < 18; px++) {
     const lx = px - 1, ly = py - 1, lz = pz - 1;
     let t;
     if (lx >= 0 && lx < 16 && ly >= 0 && ly < 16 && lz >= 0 && lz < 16) t = d[lx + ly * 16 + lz * 256];
-    else t = getBlock(ox + lx, oy + ly, oz + lz);
+    else if (oy + ly <= BOTTOM) t = BEDROCK;
+    else {
+      const ax = lx < 0 ? -1 : (lx > 15 ? 1 : 0), ay = ly < 0 ? -1 : (ly > 15 ? 1 : 0), az = lz < 0 ? -1 : (lz > 15 ? 1 : 0);
+      const si = (ax + 1) + (ay + 1) * 3 + (az + 1) * 9;
+      let ne = nbE[si];
+      if (ne === undefined) ne = nbE[si] = getEntry(e.cx + ax, e.cy + ay, e.cz + az);
+      if (!ne.data) t = AIR;
+      else t = ne.data[(ox + lx - (e.cx + ax) * CS) + (oy + ly - (e.cy + ay) * CS) * 16 + (oz + lz - (e.cz + az) * CS) * 256];
+    }
     P[px + py * 18 + pz * 324] = t;
   }
 
