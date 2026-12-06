@@ -870,7 +870,7 @@ function bucketize(pieces) {
 // ============================================================
 function indexPieces() {
   for (const c of chunks.values()) {
-    if (c.meshes) for (const m of c.meshes) scene.remove(m);
+    if (c.meshes) for (const m of c.meshes) freeChunkMesh(m);
   }
   chunks.clear();
   for (const p of st.pieces) {
@@ -881,29 +881,98 @@ function indexPieces() {
     c.pieces.push(p);
   }
 }
+// 区画の部品を、材料ごとに1つの形にまとめる（見た目は同じで、描画の呼び出し回数だけを減らす）
+// items: [{ geo, m }]  m は部品の位置・向き・長さ（描画の時と同じ行列）
+function mergeChunkGeos(items) {
+  if (!items.length) return null;
+  const g0 = items[0].geo;
+  let nV = 0, nI = 0;
+  for (const it of items) {
+    const n = it.geo.attributes.position.count;
+    nV += n;
+    nI += it.geo.index ? it.geo.index.count : n;
+  }
+  const pos = new Float32Array(nV * 3);
+  const nrm = g0.attributes.normal ? new Float32Array(nV * 3) : null;
+  const others = Object.keys(g0.attributes).filter(k => k !== 'position' && k !== 'normal');
+  const oth = {};
+  for (const k of others) oth[k] = new Float32Array(nV * g0.attributes[k].itemSize);
+  const idx = nV > 65535 ? new Uint32Array(nI) : new Uint16Array(nI);
+  let vo = 0, io = 0;
+  for (const { geo, m } of items) {
+    const e = m.elements;
+    const P = geo.attributes.position, n = P.count;
+    const N = geo.attributes.normal;
+    for (let i = 0; i < n; i++) {
+      const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+      const o = (vo + i) * 3;
+      pos[o]     = e[0] * x + e[4] * y + e[8] * z + e[12];
+      pos[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      pos[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      if (nrm && N) {
+        const nx = N.getX(i), ny = N.getY(i), nz = N.getZ(i);
+        nrm[o]     = e[0] * nx + e[4] * ny + e[8] * nz;
+        nrm[o + 1] = e[1] * nx + e[5] * ny + e[9] * nz;
+        nrm[o + 2] = e[2] * nx + e[6] * ny + e[10] * nz;
+      }
+    }
+    for (const k of others) {
+      const A = geo.attributes[k];
+      if (!A) continue;
+      const s = A.itemSize, dst = oth[k], src = A.array;
+      for (let j = 0; j < n * s; j++) dst[vo * s + j] = src[j];
+    }
+    if (geo.index) {
+      const ia = geo.index.array;
+      for (let j = 0; j < ia.length; j++) idx[io++] = ia[j] + vo;
+    } else {
+      for (let i = 0; i < n; i++) idx[io++] = vo + i;
+    }
+    vo += n;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (nrm) out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  for (const k of others) out.setAttribute(k, new THREE.BufferAttribute(oth[k], g0.attributes[k].itemSize));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
 function buildChunk(c) {
   const buckets = bucketize(c.pieces);
   if (buckets.incomplete) return false;   // まだ切り出しの途中（次のフレームで続き）
   c.meshes = [];
   c.sphere = chunkSphere(c);
+  // 同じ材料の部品をまとめる（部品ごと・切り方ごとに別々に描いていたのを、材料ごとの1回にする）
+  const groups = new Map();                // 材料 → [{ geo, m }]
   for (const b of buckets.values()) {
     const r = vrt.get(b.vid);
     const mat = r.parts[b.k].mat;
-    const im = new THREE.InstancedMesh(b.geo, mat, b.list.length);
-    b.list.forEach((pc, i) => im.setMatrixAt(i, pieceMatrix(pc, _M, r)));
-    im.instanceMatrix.needsUpdate = true;
-    im.frustumCulled = false;
+    let g = groups.get(mat);
+    if (!g) { g = []; groups.set(mat, g); }
+    for (const pc of b.list) g.push({ geo: b.geo, m: pieceMatrix(pc, new THREE.Matrix4(), r) });
+  }
+  for (const [mat, items] of groups) {
+    const geo = mergeChunkGeos(items);
+    if (!geo) continue;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;          // 範囲の管理は cullChunks が区画ごとに行う
     // 影：シェーダーの切り替えで影の描画が止まっていれば、ここで影を落としても負担はない
-    im.castShadow = true;
-    im.receiveShadow = true;
-    scene.add(im);
-    c.meshes.push(im);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.mergedChunk = true;    // 破棄するときに、まとめた形も一緒に破棄する
+    scene.add(mesh);
+    c.meshes.push(mesh);
   }
   return true;
 }
+function freeChunkMesh(m) {
+  scene.remove(m);
+  if (m.userData && m.userData.mergedChunk && m.geometry) m.geometry.dispose();
+  m.dispose();
+}
 function dropChunkMeshes(c) {
   if (!c.meshes) return;
-  for (const m of c.meshes) { scene.remove(m); m.dispose(); }
+  for (const m of c.meshes) freeChunkMesh(m);
   c.meshes = null;
 }
 // ---- 画面の外の区画を描かない（見た目は変わらない）----
