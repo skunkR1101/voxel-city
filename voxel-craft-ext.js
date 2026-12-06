@@ -3996,6 +3996,11 @@ function hookSettings() {
     </div>
     <p class="note">保存したファイルを別のワールドで読み込むと、ブロックの見た目や設定を引き継げます。同じIDのブロックが中身の違うまま既にある場合は、上書きか名前を変えて追加かを選べます（名前を変えると「(1)」などが付きます）。</p>`;
   sbox.insertBefore(asec, closeBtn);
+  const dsec = document.createElement('div');
+  dsec.innerHTML = `
+    <h3>デバッグ・計測</h3>
+    <label class="chk" style="margin-top:6px"><input type="checkbox" id="extPerfProbe"> 計測表示（右上の描画の数値。原因の調査用）</label>`;
+  sbox.insertBefore(dsec, closeBtn);
   document.getElementById('extAssetSave').addEventListener('click', () => exportAssets().catch(e => { console.error(e); toast('保存できませんでした'); }));
   document.getElementById('extAssetLoad').addEventListener('click', () => document.getElementById('extAssetFile').click());
   document.getElementById('extAssetFile').addEventListener('change', async e => {
@@ -4006,6 +4011,11 @@ function hookSettings() {
   buildQuickBar();
   document.getElementById('extTurbo').addEventListener('change', e => setTurbo(e.target.checked));
   hookFullscreen();
+  const pchk = document.getElementById('extPerfProbe');
+  if (pchk) {
+    pchk.checked = window.vcPerfProbeOn ? window.vcPerfProbeOn() : true;
+    pchk.addEventListener('change', () => { if (window.vcPerfProbeSet) window.vcPerfProbeSet(pchk.checked); });
+  }
   const tsel = document.getElementById('extTiltSel');
   const ssel = document.getElementById('extSnapSel');
   tsel.value = String(ext.tilt);
@@ -5007,7 +5017,7 @@ function init() {
   buildBagPanel();
   loadExt();
   // 【一時的な確認】この版のファイルが読み込まれたかを画面に出す（確認が終わったら削除する）
-  setTimeout(() => toast('確認：ext 版 2026-12-06b（内訳表示つき）'), 800);
+  setTimeout(() => toast('確認：ext 版 2026-12-06c（計測表示の切替つき）'), 800);
   BLOCK_INFO[T_WAND] = { name: 'ステッキ', color: '#445566' };
   BLOCK_INFO[T_DROPPER] = { name: 'スポイト', color: '#445566' };
   BLOCK_INFO[T_FILL] = { name: 'フィル', color: '#445566' };
@@ -5176,7 +5186,16 @@ function hookFullscreen() {
 //   ・バッチ数 / メッシュ待ち / チャンク数
 // ============================================================
 (function vcPerfProbe() {
-  const VER = '2026-12-06b（内訳表示つき）';
+  const VER = '2026-12-06c（計測表示の切替つき）';
+  const KEY = 'voxelcraft_perfprobe_v1';
+  // 計測表示のON/OFF（この端末だけの設定。初期値はON）
+  window.vcPerfProbeOn = function () {
+    try { return localStorage.getItem(KEY) !== '0'; } catch (e) { return true; }
+  };
+  window.vcPerfProbeSet = function (on) {
+    try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
+    if (box) box.style.display = on ? '' : 'none';
+  };
   const st = { renderMs: 0, meshMs: 0, gapSum: 0, gapN: 0, worst: 0, lastRaf: 0, winAt: 0, calls: 0, tris: 0, top: [], total: 0, censusAt: 0 };
   let box = null;
 
@@ -5250,6 +5269,12 @@ function hookFullscreen() {
     }
     st.lastRaf = now;
     if (!st.winAt) st.winAt = now;
+    if (!window.vcPerfProbeOn()) {
+      if (box) box.style.display = 'none';
+      st.winAt = now;   // 表示を切っている間は計測の区切りだけ進める
+      return;
+    }
+    if (box) box.style.display = '';
     if (now - st.censusAt >= 1000) {
       st.censusAt = now;
       try { census(); } catch (e) { st.top = ['  内訳の計測に失敗：' + e.message]; }
@@ -5264,7 +5289,7 @@ function hookFullscreen() {
 
   function start() {
     if (!wrap()) { setTimeout(start, 300); return; }
-    if (!box) show();
+    if (!box && window.vcPerfProbeOn()) show();
     requestAnimationFrame(tick);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
