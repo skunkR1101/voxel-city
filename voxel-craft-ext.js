@@ -5017,7 +5017,7 @@ function init() {
   buildBagPanel();
   loadExt();
   // 【一時的な確認】この版のファイルが読み込まれたかを画面に出す（確認が終わったら削除する）
-  setTimeout(() => toast('確認：ext 版 2026-12-06c（計測表示の切替つき）'), 800);
+  setTimeout(() => toast('確認：ext 版 2026-12-06d（線路・道路の描画をまとめた版）'), 800);
   BLOCK_INFO[T_WAND] = { name: 'ステッキ', color: '#445566' };
   BLOCK_INFO[T_DROPPER] = { name: 'スポイト', color: '#445566' };
   BLOCK_INFO[T_FILL] = { name: 'フィル', color: '#445566' };
@@ -5186,11 +5186,11 @@ function hookFullscreen() {
 //   ・バッチ数 / メッシュ待ち / チャンク数
 // ============================================================
 (function vcPerfProbe() {
-  const VER = '2026-12-06c（計測表示の切替つき）';
+  const VER = '2026-12-06d（線路・道路の描画をまとめた版）';
   const KEY = 'voxelcraft_perfprobe_v1';
-  // 計測表示のON/OFF（この端末だけの設定。初期値はON）
+  // 計測表示のON/OFF（この端末だけの設定。初期値はOFF。設定の「デバッグ・計測」でONにできる）
   window.vcPerfProbeOn = function () {
-    try { return localStorage.getItem(KEY) !== '0'; } catch (e) { return true; }
+    try { return localStorage.getItem(KEY) === '1'; } catch (e) { return false; }
   };
   window.vcPerfProbeSet = function (on) {
     try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
