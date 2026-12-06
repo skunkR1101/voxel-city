@@ -965,15 +965,20 @@ function buildChunk(c) {
   }
   return true;
 }
+// 区画の描画物を外して片付ける（1つで失敗しても、残りの片付けと区画の状態は必ず整える）
 function freeChunkMesh(m) {
-  scene.remove(m);
-  if (m.userData && m.userData.mergedChunk && m.geometry) m.geometry.dispose();
-  m.dispose();
+  try { scene.remove(m); } catch (e) {}
+  try {
+    // まとめた形（mergedChunk）は、この区画だけのものなので形ごと破棄する。InstancedMesh 以外には dispose() が無いことがある
+    if (m.userData && m.userData.mergedChunk && m.geometry && m.geometry.dispose) m.geometry.dispose();
+    if (typeof m.dispose === 'function') m.dispose();
+  } catch (e) {}
 }
 function dropChunkMeshes(c) {
-  if (!c.meshes) return;
-  for (const m of c.meshes) freeChunkMesh(m);
-  c.meshes = null;
+  const list = c.meshes;
+  c.meshes = null;                       // 先に状態を戻す（途中で失敗しても、区画が壊れた状態で残らないように）
+  if (!list) return;
+  for (const m of list) freeChunkMesh(m);
 }
 // ---- 画面の外の区画を描かない（見た目は変わらない）----
 // 区画を囲む球を作り、カメラにも影（太陽から見た範囲）にも入らない区画だけ描画を止める。
