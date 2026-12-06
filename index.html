@@ -2588,6 +2588,10 @@ function updateHUD(dt) {
 
 // 描画は最大60回/秒（iPhoneのProMotion 120Hzで描くと、発熱と電池消費が大きいため）
 const FRAME_MIN_MS = 1000 / 60 - 2;
+// ★ FPS固定：60 または 120 を指定すると、常にその回数で描画する（設定・待機時の低下・ブースターより優先）。
+//   null にすると従来どおり（通常60回/秒・待機時30回/秒）。
+//   ※120は画面が120Hzの端末でだけ効きます。60Hzの画面では60になります。
+const FPS_LOCK = 60;
 let lastDrawAt = -1e9;
 // 止まっている時間を数える（見ている向き・位置が変わらないあいだ）
 let idleT = 0, idleLast = null, idleNowT = 0;
@@ -2603,6 +2607,7 @@ function updateIdle(now) {
 }
 // 描く間隔。止まっているあいだは30回/秒にして、発熱と電池の消費を減らす（動かすと60回/秒に戻る）
 function frameGap() {
+  if (FPS_LOCK) return 1000 / FPS_LOCK - 2;          // 固定FPS：描画の間隔を常に一定に保つ
   const base = boostGap();
   if (settings.fpsBoost || perfOn || !started) return base;
   return idleT > 1.5 ? Math.max(base, 1000 / 30 - 1) : base;
