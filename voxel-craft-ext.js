@@ -5006,7 +5006,7 @@ function init() {
   buildBagPanel();
   loadExt();
   // 【一時的な確認】この版のファイルが読み込まれたかを画面に出す（確認が終わったら削除する）
-  setTimeout(() => toast('確認：ext 版 2026-12-01c（傾き診断あり）'), 800);
+  setTimeout(() => toast('確認：ext 版 2026-12-06a（計測表示つき）'), 800);
   BLOCK_INFO[T_WAND] = { name: 'ステッキ', color: '#445566' };
   BLOCK_INFO[T_DROPPER] = { name: 'スポイト', color: '#445566' };
   BLOCK_INFO[T_FILL] = { name: 'フィル', color: '#445566' };
@@ -5166,3 +5166,81 @@ function hookFullscreen() {
     document.addEventListener('pointerdown', () => { if (fsWanted()) fsEnter(); }, { once: true, capture: true });
   }
 }
+
+// ============================================================
+// 【計測表示】端末ごとのFPS低下の原因を切り分けるための画面表示（描画の動作は変えない・確認後に削除できる）
+//   ・描画処理の時間 / メッシュ組立の時間（1フレームあたり）
+//   ・フレームの間隔（平均・最大）
+//   ・描画呼び出し数・三角形数（シーンの描画1回分）
+//   ・バッチ数 / メッシュ待ち / チャンク数
+// ============================================================
+(function vcPerfProbe() {
+  const VER = '2026-12-06a（計測表示つき）';
+  const st = { renderMs: 0, meshMs: 0, gapSum: 0, gapN: 0, worst: 0, lastRaf: 0, winAt: 0, calls: 0, tris: 0 };
+  let box = null;
+
+  function wrap() {
+    if (typeof renderer === 'undefined' || typeof processMeshQueue !== 'function') return false;
+    const origRender = renderer.render.bind(renderer);
+    renderer.render = function (s, c) {
+      const t0 = performance.now();
+      origRender(s, c);
+      st.renderMs += performance.now() - t0;
+      if (s === scene) { st.calls = renderer.info.render.calls; st.tris = renderer.info.render.triangles; }
+    };
+    const origPMQ = window.processMeshQueue;
+    window.processMeshQueue = function (budgetMs) {
+      const t0 = performance.now();
+      origPMQ(budgetMs);
+      st.meshMs += performance.now() - t0;
+    };
+    return true;
+  }
+
+  function show() {
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'vcPerfProbe';
+      box.style.cssText = 'position:fixed;top:4px;right:4px;z-index:9999;background:rgba(0,0,0,.6);color:#9f9;font:11px/1.35 monospace;padding:4px 6px;border-radius:4px;pointer-events:none;white-space:pre;';
+      document.body.appendChild(box);
+    }
+    const n = Math.max(1, st.gapN);
+    const fps = st.winMs > 0 ? (st.gapN * 1000 / st.winMs) : 0;
+    const waiting = (typeof meshQueue !== 'undefined' && typeof meshHead !== 'undefined') ? Math.max(0, meshQueue.length - meshHead) : '?';
+    const batches = typeof cubeBatches !== 'undefined' ? cubeBatches.size : '?';
+    const chunkN = typeof chunks !== 'undefined' ? chunks.size : '?';
+    const sh = typeof shaderOn !== 'undefined' ? (shaderOn ? '入' : '切') : '?';
+    box.textContent =
+      '版 ' + VER + '\n' +
+      '画面更新 ' + fps.toFixed(0) + ' 回/秒（間隔 平均 ' + (st.gapSum / n).toFixed(1) + 'ms / 最大 ' + st.worst.toFixed(0) + 'ms）\n' +
+      '描画処理 ' + (st.renderMs / n).toFixed(1) + 'ms/F ・ メッシュ組立 ' + (st.meshMs / n).toFixed(1) + 'ms/F\n' +
+      '描画呼び出し ' + st.calls + ' ・ 三角形 ' + Math.round(st.tris / 1000) + 'k\n' +
+      'バッチ ' + batches + ' ・ メッシュ待ち ' + waiting + ' ・ チャンク ' + chunkN + '\n' +
+      '影・シェーダー ' + sh;
+  }
+
+  function tick(now) {
+    requestAnimationFrame(tick);
+    if (st.lastRaf) {
+      const g = now - st.lastRaf;
+      st.gapSum += g; st.gapN++;
+      if (g > st.worst) st.worst = g;
+    }
+    st.lastRaf = now;
+    if (!st.winAt) st.winAt = now;
+    if (now - st.winAt >= 500) {
+      st.winMs = now - st.winAt;
+      show();
+      st.winAt = now;
+      st.renderMs = 0; st.meshMs = 0; st.gapSum = 0; st.gapN = 0; st.worst = 0;
+    }
+  }
+
+  function start() {
+    if (!wrap()) { setTimeout(start, 300); return; }
+    if (!box) show();
+    requestAnimationFrame(tick);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();
