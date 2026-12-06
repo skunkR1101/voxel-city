@@ -144,6 +144,7 @@ pasteGroup.visible = false;
 // 記録（tiltList の中身）と、保存・当たり判定の仕組みは、今までどおり。
 // ============================================================
 const cubeBatches = new Map();          // 見た目ごとの一括描画
+window.vcDiag = { batches: () => cubeBatches.size };   // 計測表示用（この関数の中の変数を外から読めるようにする）
 const cubeGeoCache = new Map();
 let tiltRev = 0;                        // 傾きブロックが増減・移動したら増える（当てた先の計算をやり直す印）
 const _cqInv = new THREE.Quaternion();
@@ -5006,7 +5007,7 @@ function init() {
   buildBagPanel();
   loadExt();
   // 【一時的な確認】この版のファイルが読み込まれたかを画面に出す（確認が終わったら削除する）
-  setTimeout(() => toast('確認：ext 版 2026-12-06a（計測表示つき）'), 800);
+  setTimeout(() => toast('確認：ext 版 2026-12-06b（内訳表示つき）'), 800);
   BLOCK_INFO[T_WAND] = { name: 'ステッキ', color: '#445566' };
   BLOCK_INFO[T_DROPPER] = { name: 'スポイト', color: '#445566' };
   BLOCK_INFO[T_FILL] = { name: 'フィル', color: '#445566' };
@@ -5175,9 +5176,28 @@ function hookFullscreen() {
 //   ・バッチ数 / メッシュ待ち / チャンク数
 // ============================================================
 (function vcPerfProbe() {
-  const VER = '2026-12-06a（計測表示つき）';
-  const st = { renderMs: 0, meshMs: 0, gapSum: 0, gapN: 0, worst: 0, lastRaf: 0, winAt: 0, calls: 0, tris: 0 };
+  const VER = '2026-12-06b（内訳表示つき）';
+  const st = { renderMs: 0, meshMs: 0, gapSum: 0, gapN: 0, worst: 0, lastRaf: 0, winAt: 0, calls: 0, tris: 0, top: [], total: 0, censusAt: 0 };
   let box = null;
+
+  // 画面に映っている描画対象を種類ごとに数える（1秒ごと・視界の外は除く＝描画呼び出しの内訳に近い）
+  function census() {
+    const pm = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const fr = new THREE.Frustum().setFromProjectionMatrix(pm);
+    const cnt = new Map();
+    let total = 0;
+    scene.traverseVisible(o => {
+      if (!o.isMesh || !o.geometry) return;
+      if (o.frustumCulled && !fr.intersectsObject(o)) return;
+      const kind = o.name || (o.userData && o.userData.kind) || (o.isInstancedMesh ? '一括(インスタンス)' : '単体');
+      const mat = Array.isArray(o.material) ? '複数' : (o.material && o.material.type);
+      const key = kind + ' / ' + mat;
+      cnt.set(key, (cnt.get(key) || 0) + 1);
+      total++;
+    });
+    st.total = total;
+    st.top = [...cnt].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => '  ' + k + '：' + v);
+  }
 
   function wrap() {
     if (typeof renderer === 'undefined' || typeof processMeshQueue !== 'function') return false;
@@ -5207,7 +5227,7 @@ function hookFullscreen() {
     const n = Math.max(1, st.gapN);
     const fps = st.winMs > 0 ? (st.gapN * 1000 / st.winMs) : 0;
     const waiting = (typeof meshQueue !== 'undefined' && typeof meshHead !== 'undefined') ? Math.max(0, meshQueue.length - meshHead) : '?';
-    const batches = typeof cubeBatches !== 'undefined' ? cubeBatches.size : '?';
+    const batches = window.vcDiag ? window.vcDiag.batches() : '?';
     const chunkN = typeof chunks !== 'undefined' ? chunks.size : '?';
     const sh = typeof shaderOn !== 'undefined' ? (shaderOn ? '入' : '切') : '?';
     box.textContent =
@@ -5216,7 +5236,9 @@ function hookFullscreen() {
       '描画処理 ' + (st.renderMs / n).toFixed(1) + 'ms/F ・ メッシュ組立 ' + (st.meshMs / n).toFixed(1) + 'ms/F\n' +
       '描画呼び出し ' + st.calls + ' ・ 三角形 ' + Math.round(st.tris / 1000) + 'k\n' +
       'バッチ ' + batches + ' ・ メッシュ待ち ' + waiting + ' ・ チャンク ' + chunkN + '\n' +
-      '影・シェーダー ' + sh;
+      '影・シェーダー ' + sh + '\n' +
+      '描画対象（視界内）' + st.total + '個・多い順\n' +
+      st.top.join('\n');
   }
 
   function tick(now) {
@@ -5228,6 +5250,10 @@ function hookFullscreen() {
     }
     st.lastRaf = now;
     if (!st.winAt) st.winAt = now;
+    if (now - st.censusAt >= 1000) {
+      st.censusAt = now;
+      try { census(); } catch (e) { st.top = ['  内訳の計測に失敗：' + e.message]; }
+    }
     if (now - st.winAt >= 500) {
       st.winMs = now - st.winAt;
       show();
