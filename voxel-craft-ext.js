@@ -135,12 +135,190 @@ scene.add(selGroup);
 scene.add(pasteGroup);
 pasteGroup.visible = false;
 
+// ============================================================
+// 傾きブロック（立方体）の一括描画
+// 以前は、1ブロックごとに別々の部品（描画の呼び出し）と形の型を作っていた。細かいブロックが増えると、
+// 1フレームの描画の呼び出しが数百〜数千になり、タブレットのフレームレートが落ちて、端末も熱くなっていた。
+// 今は、同じ見た目（ID・色・くり抜きなど）のブロックを1つの一括描画にまとめる。
+// 1ブロックの「代わり」（CubeProxy）が、位置・向き・大きさ・表示を覚えて、変えるたびに一括の表へ書き込む。
+// 記録（tiltList の中身）と、保存・当たり判定の仕組みは、今までどおり。
+// ============================================================
+const cubeBatches = new Map();          // 見た目ごとの一括描画
+const cubeGeoCache = new Map();
+let tiltRev = 0;                        // 傾きブロックが増減・移動したら増える（当てた先の計算をやり直す印）
+const _cqInv = new THREE.Quaternion();
+const _cLo = new THREE.Vector3(), _cLd = new THREE.Vector3();
+const _cM4 = new THREE.Matrix4();
+
+function cubeGeomFor(id) {
+  let g = cubeGeoCache.get(id);
+  if (!g) {
+    g = (id >= 1 && id <= 12) ? tileUVGeom(id) : new THREE.BoxGeometry(1, 1, 1);
+    cubeGeoCache.set(id, g);
+  }
+  return g;
+}
+// 一括描画にできるか（立方体の見た目が用意できているもの）。模型などは、今までどおり1つずつ作る
+function cubeReady(id) {
+  if (id >= CUSTOM_BASE) {
+    const rt = defRT.get(id);
+    return !!(rt && rt.ready && rt.tex && rt.def && rt.def.kind !== 'model');
+  }
+  return id >= 1 && id <= 12;
+}
+// 見た目（素材）。makeTiltObject と同じ内容
+function cubeMatFor(id, st, rt) {
+  if (id >= CUSTOM_BASE) {
+    const look = rt.def.alpha;
+    const mat = new THREE.MeshLambertMaterial({ map: rt.tex, alphaTest: look === 'blend' ? 0 : 0.3 });
+    if (look === 'blend') { mat.transparent = true; mat.opacity = 0.5; mat.depthWrite = false; }
+    if (look === 'glow') { mat.emissive = new THREE.Color(0xffffff); mat.emissiveMap = rt.tex; mat.emissiveIntensity = 1; }
+    if (rt.def.colorable && st && st.color) mat.color.set(st.color);
+    return mat;
+  }
+  return new THREE.MeshLambertMaterial({ map: atlasTex });
+}
+function cubeBatchFor(id, st) {
+  const rt = id >= CUSTOM_BASE ? defRT.get(id) : null;
+  const tex = rt ? rt.tex : atlasTex;
+  const col = (rt && rt.def.colorable && st && st.color) ? st.color : '';
+  const key = id + '|' + tex.uuid + '|' + col + '|' + (rt ? rt.def.alpha : '');
+  let b = cubeBatches.get(key);
+  if (!b) {
+    b = { id, mat: cubeMatFor(id, st, rt), geo: cubeGeomFor(id), cap: 0, n: 0, items: [], mesh: null };
+    cubeBatches.set(key, b);
+  }
+  return b;
+}
+// 一括の表を、need 個入る大きさにする（足りなければ作り直して、中身を写す）
+function cubeEnsure(b, need) {
+  if (b.mesh && b.cap >= need) return;
+  const cap = Math.max(64, need * 2);
+  const mesh = new THREE.InstancedMesh(b.geo, b.mat, cap);
+  mesh.count = b.n;
+  mesh.frustumCulled = false;           // 個々は見ない。表示しないものは大きさ0で消す
+  mesh.castShadow = shaderOn;
+  mesh.receiveShadow = shaderOn;
+  if (b.mesh) {
+    mesh.instanceMatrix.array.set(b.mesh.instanceMatrix.array.subarray(0, b.n * 16));
+    scene.remove(b.mesh);
+  }
+  scene.add(mesh);
+  b.mesh = mesh;
+  b.cap = cap;
+}
+// 1ブロックの「代わり」。位置・向き・大きさ・表示を持ち、変えると一括の表へ書き込む
+class CubeProxy {
+  constructor(b, idx, ent) {
+    this.batch = b; this.idx = idx; this.ent = ent;
+    this.position = new THREE.Vector3();
+    this.quaternion = new THREE.Quaternion();
+    this.scale = new THREE.Vector3(1, 1, 1);
+    this._vis = true;
+  }
+  get visible() { return this._vis; }
+  set visible(v) { const nv = !!v; if (nv !== this._vis) { this._vis = nv; this.write(); } }
+  updateMatrixWorld() { this.write(); }
+  write() {
+    const b = this.batch;
+    if (!b.mesh || this.idx < 0) return;
+    if (this._vis) _cM4.compose(this.position, this.quaternion, this.scale);
+    else _cM4.makeScale(0, 0, 0);
+    const attr = b.mesh.instanceMatrix;
+    const s = this.idx * 16, e = s + 16;
+    _cM4.toArray(attr.array, s);
+    // 書き込んだ範囲だけを送る（まとめて送る範囲を広げていく）
+    const r = attr.updateRange;
+    if (r && r.count >= 0) {
+      const lo = Math.min(r.offset, s), hi = Math.max(r.offset + r.count, e);
+      r.offset = lo; r.count = hi - lo;
+    } else if (r) { r.offset = s; r.count = 16; }
+    attr.needsUpdate = true;
+  }
+}
+function cubeRemove(p) {
+  const b = p.batch, i = p.idx, last = b.n - 1;
+  if (i < 0 || i > last || b.items[i] !== p) return;
+  if (i !== last) {
+    const lp = b.items[last];
+    b.items[i] = lp;
+    lp.idx = i;
+  }
+  b.items.length = last;
+  b.n = last;
+  b.mesh.count = last;
+  p.idx = -1;
+  if (i !== last) b.items[i].write();    // 末尾から移した分を、空いた場所へ書き直す
+}
+
+// 傾きブロックを1つ置く（立方体は一括の表へ。模型などは今までどおり1つずつ）
+function addTilt(id, c, q, st) {
+  if (cubeReady(id)) {
+    const b = cubeBatchFor(id, st);
+    cubeEnsure(b, b.n + 1);
+    const ent = { id, c: [c[0], c[1], c[2]], q: q.clone(), st, obj: null, isModel: false, batch: b };
+    const p = new CubeProxy(b, b.n, ent);
+    b.items[b.n] = p;
+    b.n++;
+    b.mesh.count = b.n;
+    p.position.set(c[0], c[1], c[2]);
+    p.quaternion.copy(q);
+    ent.obj = p;
+    p.write();
+    tiltList.push(ent);
+    tiltRev++;
+    return true;
+  }
+  const made = makeTiltObject(id, st);
+  if (!made) return false;
+  const obj = made.obj;
+  const off = made.isModel ? modelShift(id, q) : new THREE.Vector3();
+  obj.position.set(c[0] + off.x, c[1] + off.y, c[2] + off.z);
+  obj.quaternion.copy(q);
+  const ent = { id, c: [c[0], c[1], c[2]], q: q.clone(), st, obj, isModel: made.isModel };
+  obj.userData.ent = ent;
+  obj.updateMatrixWorld(true);
+  scene.add(obj);
+  tiltList.push(ent);
+  tiltRev++;
+  return true;
+}
+function removeTilt(ent) {
+  const i = tiltList.indexOf(ent);
+  if (i >= 0) tiltList.splice(i, 1);
+  tiltRev++;
+  if (ent.batch) { cubeRemove(ent.obj); return; }
+  scene.remove(ent.obj);
+  if (!ent.isModel) {
+    ent.obj.traverse(c => { if (c.isMesh && c.geometry) c.geometry.dispose(); });
+  }
+}
+// ブロックの占める箱（世界の座標）。一括のものは、大きさ・向き・位置から計算する
+function entBox(ent) {
+  const o = ent && ent.obj;
+  if (!o) return new THREE.Box3();
+  if (!ent.batch) return new THREE.Box3().setFromObject(o);
+  const box = new THREE.Box3();
+  const h = 0.5 * o.scale.x;
+  for (let i = 0; i < 8; i++) {
+    const v = new THREE.Vector3((i & 1) ? h : -h, (i & 2) ? h : -h, (i & 4) ? h : -h);
+    v.applyQuaternion(o.quaternion).add(o.position);
+    box.expandByPoint(v);
+  }
+  return box;
+}
+
 // 本体の setShader を、ターボ対応の包み（順番を間違えないように先に退避する）
 const origSetShader = window.setShader;
 window.setShader = function (on) {
   origSetShader(ext.turbo ? false : on);
   if (ext.turbo) applyRenderScale();
+  for (const b of cubeBatches.values()) if (b.mesh) { b.mesh.castShadow = shaderOn; b.mesh.receiveShadow = shaderOn; }
 };
+// ブロックが変わったことを数える（当てた先の計算をやり直すための印）
+let worldRev = 0;
+const origMarkDirtyCube = window.markDirty;
+window.markDirty = function (e) { worldRev++; return origMarkDirtyCube(e); };
 
 // ============================================================
 // 小さな補助関数
@@ -1570,25 +1748,86 @@ function facePoint(h) {
   return new THREE.Vector3(o[0] + dv[0] * t, o[1] + dv[1] * t, o[2] + dv[2] * t);
 }
 
+// 1つの立方体を、視線（o から方向 d）が当たるか調べる。当たれば、手前の面までの距離と面の向き
+const _pickDir = new THREE.Vector3(), _pickHit = new THREE.Vector3();
+function rayCube(p, o, d, far) {
+  if (!p._vis || p.idx < 0) return null;
+  _cqInv.copy(p.quaternion).invert();
+  _cLo.copy(o).sub(p.position).applyQuaternion(_cqInv);
+  _cLd.copy(d).applyQuaternion(_cqInv);
+  const h = 0.5 * p.scale.x;
+  const lo = [_cLo.x, _cLo.y, _cLo.z], dd = [_cLd.x, _cLd.y, _cLd.z];
+  let t0 = -Infinity, t1 = Infinity, ax = -1, sg = 0;
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(dd[k]) < 1e-12) { if (lo[k] < -h || lo[k] > h) return null; continue; }
+    const tA = (-h - lo[k]) / dd[k], tB = (h - lo[k]) / dd[k];
+    const near = Math.min(tA, tB), farT = Math.max(tA, tB);
+    if (near > t0) { t0 = near; ax = k; sg = dd[k] > 0 ? -1 : 1; }
+    if (farT < t1) t1 = farT;
+  }
+  if (t0 > t1 || t0 < 0 || t0 > far) return null;   // 箱の中から見ている時は、手前の面は当たらない（今までと同じ）
+  const nl = [0, 0, 0];
+  nl[ax] = sg;
+  const n = new THREE.Vector3(nl[0], nl[1], nl[2]).applyQuaternion(p.quaternion);
+  return { t: t0, n };
+}
+
+// 当てているもの（直接の照準）。同じ条件のあいだは、前に調べた結果をそのまま使う（1フレームに何度も調べないため）
+let _pickMemo = { key: null, val: null };
 function pickTarget() {
+  const cp = camera.position, cq = camera.quaternion;
+  const key = [cp.x, cp.y, cp.z, cq.x, cq.y, cq.z, cq.w, selIdx, HOTBAR[selIdx], tiltRev, worldRev, chunks.size].join(',');
+  if (_pickMemo.key === key) return _pickMemo.val;
+  const val = pickTargetRaw();
+  _pickMemo = { key, val };
+  return val;
+}
+function pickTargetRaw() {
   const v = origRaycast(7, HOTBAR[selIdx] === WATER);
   let vd = Infinity;
   if (v) vd = Math.hypot(v.x + 0.5 - camera.position.x, v.y + 0.5 - camera.position.y, v.z + 0.5 - camera.position.z);
 
+  let best = null, bestT = Infinity;
   if (tiltList.length) {
-    rc.setFromCamera(NDC0, camera);
-    rc.far = 7;
-    const hits = rc.intersectObjects(tiltList.map(e => e.obj), true);
-    if (hits.length && hits[0].distance < vd) {
-      const hit = hits[0];
-      let root = hit.object;
-      while (root && !root.userData.ent) root = root.parent;
-      const n = hit.face
-        ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
-        : camera.getWorldDirection(new THREE.Vector3()).negate();
-      return { kind: 'tilt', ent: root.userData.ent, point: hit.point.clone(), normal: n, dist: hit.distance };
+    // 立方体：一括のものは、視線との近さで先に絞ってから、正確に調べる
+    const o = camera.position;
+    camera.getWorldDirection(_pickDir);
+    const d = _pickDir;
+    for (const b of cubeBatches.values()) {
+      for (const p of b.items) {
+        if (!p || !p._vis || p.idx < 0) continue;
+        const s = p.scale.x;
+        const dx = p.position.x - o.x, dy = p.position.y - o.y, dz = p.position.z - o.z;
+        const tc = dx * d.x + dy * d.y + dz * d.z;
+        if (tc < -1 || tc > 8) continue;
+        const perp2 = dx * dx + dy * dy + dz * dz - tc * tc;
+        if (perp2 > 0.81 * s * s) continue;
+        const r = rayCube(p, o, d, 7);
+        if (r && r.t < bestT) {
+          bestT = r.t;
+          best = { kind: 'tilt', ent: p.ent, point: _pickHit.copy(o).addScaledVector(d, r.t).clone(), normal: r.n, dist: r.t };
+        }
+      }
+    }
+    // 模型など（一括にしていないもの）は、今までどおり調べる
+    const raw = tiltList.filter(e => !e.batch);
+    if (raw.length) {
+      rc.setFromCamera(NDC0, camera);
+      rc.far = 7;
+      const hits = rc.intersectObjects(raw.map(e => e.obj), true);
+      if (hits.length && hits[0].distance < bestT) {
+        const hit = hits[0];
+        let root = hit.object;
+        while (root && !root.userData.ent) root = root.parent;
+        const n = hit.face
+          ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
+          : camera.getWorldDirection(new THREE.Vector3()).negate();
+        bestT = hit.distance;
+        best = { kind: 'tilt', ent: root.userData.ent, point: hit.point.clone(), normal: n, dist: hit.distance };
+      }
     }
   }
+  if (best && bestT < vd) return best;
   if (v) {
     return {
       kind: 'vox', h: v, point: facePoint(v),
@@ -1761,29 +2000,6 @@ function modelShift(id, q) {
   const bb = modelBB(id);
   return bb ? bb.bc.clone().applyQuaternion(q).negate() : new THREE.Vector3();
 }
-function addTilt(id, c, q, st) {
-  const made = makeTiltObject(id, st);
-  if (!made) return false;
-  const obj = made.obj;
-  const off = made.isModel ? modelShift(id, q) : new THREE.Vector3();
-  obj.position.set(c[0] + off.x, c[1] + off.y, c[2] + off.z);
-  obj.quaternion.copy(q);
-  const ent = { id, c: [c[0], c[1], c[2]], q: q.clone(), st, obj, isModel: made.isModel };
-  obj.userData.ent = ent;
-  obj.updateMatrixWorld(true);
-  scene.add(obj);
-  tiltList.push(ent);
-  return true;
-}
-function removeTilt(ent) {
-  const i = tiltList.indexOf(ent);
-  if (i >= 0) tiltList.splice(i, 1);
-  scene.remove(ent.obj);
-  if (!ent.isModel) {
-    ent.obj.traverse(c => { if (c.isMesh && c.geometry) c.geometry.dispose(); });
-  }
-}
-
 // ============================================================
 // 当たり判定（透明のバリアブロック）
 // 傾き・滑らかな道路のブロックのうち、st.bar === 1 のものの占める場所を、当たり判定にする。
@@ -2106,7 +2322,7 @@ function fillSel() {
     // そのほかの傾きブロック（記録のないもの）は、画面から直接消す。判定は、ブロックの占める箱が範囲と重なるかどうか
     const e = 0.05;
     for (const t of [...tiltList]) {
-      const bb = new THREE.Box3().setFromObject(t.obj);
+      const bb = entBox(t);
       if (!(bb.max.x > mn[0] + e && bb.min.x < mx[0] - e && bb.max.y > mn[1] + e && bb.min.y < mx[1] - e && bb.max.z > mn[2] + e && bb.min.z < mx[2] - e)) continue;
       changes.push({ tiltRedo: { id: t.id, c: t.c.slice(), q: t.q.clone(), st: t.st } });   // 元に戻すとき、もう一度置く
       removeTilt(t);
@@ -4914,7 +5130,7 @@ async function applyRemoteExt(text) {
 window.VoxelExt = {
   T_TRAFFIC, T_CROWD, T_SOUND, T_PHONE, T_SHIP_MAKER, T_CANNON, T_ROAD_MAKER, TOOLS, CUSTOM_BASE, CUSTOM_MAX, ext, defRT, blockState, tiltList,
   keyOf, nextId, saveExt, applyRemoteState, stateOf, remeshAt, renderInventory, addTilt, removeTilt, pickTarget, pushHistory, isTool, registerDef, refreshHotbarVisuals, fullExtJson, importExtJson, blobGet, blobPut: blobWriteOp, blobDel: blobDelOp, setPlaceHook,
-  applyRemoteExt, hydrated: () => hydrateReady, snapOn, wholeCell, makeModelInstance,
+  applyRemoteExt, hydrated: () => hydrateReady, snapOn, wholeCell, entBox, makeModelInstance,
   // ステッキで始点と終点を選び終えているときの範囲（利益地点の設定に使う）。選んでいなければ null
   wandRange: () => { if (wand.stage !== 2) return null; const b = selBounds(); return b ? { min: b.min.slice(), max: b.max.slice() } : null; }
 };

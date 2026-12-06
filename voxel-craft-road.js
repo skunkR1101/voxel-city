@@ -1234,16 +1234,19 @@ function updateHud() {
 // ============================================================
 // フレームごとの処理
 // ============================================================
+// 画面の文字・ボタンの表示は、毎フレームではなく4フレームに1回（同じ内容を何度も書き直さない）
+let roadUiTick = 0;
 function roadFrame() {
   requestAnimationFrame(roadFrame);
   updateVisible();
   cullChunks();
   const active = !!rs.mode && started && !menuOpen && !paused && !rdOpen;
-  updateMidBtn();
+  const uiNow = (++roadUiTick % 4) === 0;
+  if (uiNow) updateMidBtn();
   if (!active) {
     markerCur.visible = markerPend.visible = markerDel.visible = markerMid.visible = false;
     hidePreview();
-    updateHud();
+    if (uiNow) updateHud();
     lastPreviewKey = '';
     return;
   }

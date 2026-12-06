@@ -2589,15 +2589,46 @@ function updateHUD(dt) {
 // 描画は最大60回/秒（iPhoneのProMotion 120Hzで描くと、発熱と電池消費が大きいため）
 const FRAME_MIN_MS = 1000 / 60 - 2;
 let lastDrawAt = -1e9;
+// 止まっている時間を数える（見ている向き・位置が変わらないあいだ）
+let idleT = 0, idleLast = null, idleNowT = 0;
+function updateIdle(now) {
+  const dtI = idleNowT ? Math.max(0, now - idleNowT) : 0;
+  idleNowT = now;
+  const p = player.pos, q = camera.quaternion;
+  const cur = [p.x, p.y, p.z, q.x, q.y, q.z, q.w];
+  let moved = !idleLast;
+  if (idleLast) for (let i = 0; i < 7; i++) if (Math.abs(cur[i] - idleLast[i]) > 1e-5) { moved = true; break; }
+  idleLast = cur;
+  idleT = moved ? 0 : idleT + dtI / 1000;
+}
+// 描く間隔。止まっているあいだは30回/秒にして、発熱と電池の消費を減らす（動かすと60回/秒に戻る）
+function frameGap() {
+  const base = boostGap();
+  if (settings.fpsBoost || perfOn || !started) return base;
+  return idleT > 1.5 ? Math.max(base, 1000 / 30 - 1) : base;
+}
+// 描く大きさ（解像度）を、端末の力に合わせて自動で下げる・戻す（FPSブースター未使用時）。
+// 重い端末（タブレットなど）は描く画素を減らして、フレームレートを保つ（熱も減る）。
+let aqLowT = 0, aqHighT = 0;
+function autoQuality(dt) {
+  if (!started || paused || menuOpen || idleT > 0.5) { aqLowT = 0; aqHighT = 0; return; }
+  if (fpsSm < 40) { aqLowT += dt; aqHighT = 0; }
+  else if (fpsSm > 57) { aqHighT += dt; aqLowT = 0; }
+  else { aqLowT = 0; aqHighT = 0; }
+  if (aqLowT > 2 && boostScale > 0.6) { boostScale = Math.round((boostScale - 0.1) * 10) / 10; aqLowT = 0; resizeRenderer(); }
+  else if (aqHighT > 8 && boostScale < 1) { boostScale = Math.round((boostScale + 0.1) * 10) / 10; aqHighT = 0; resizeRenderer(); }
+}
 function frame(now) {
   requestAnimationFrame(frame);
-  if (now - lastDrawAt < boostGap()) return;   // 通常60回/秒・パフォーマンスモードでは上限なし・FPSブースターは指定FPS
+  updateIdle(now);
+  if (now - lastDrawAt < frameGap()) return;   // 通常60回/秒・止まっている時は30回/秒・パフォーマンスモードでは上限なし・FPSブースターは指定FPS
   lastDrawAt = now;
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
   if (dt > 0) fpsSm += ((1 / dt) - fpsSm) * 0.05;
   if (dt > 0.004) refHz = Math.max(refHz * 0.998, 1 / dt);
   if (settings.fpsBoost) boostAdapt(dt);
+  else autoQuality(dt);
 
   // 時刻 → 太陽・空・ライト
   updateTime(dt);

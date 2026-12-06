@@ -39,7 +39,7 @@ const LIVE = (() => {
 })();
 
 // ext.js の内部の名前を、window.VoxelExt から受け取る（ext.js は外から見えないため）
-const { CUSTOM_BASE, ext, defRT, tiltList, addTilt, removeTilt, pickTarget, pushHistory, isTool, snapOn, wholeCell } = window.VoxelExt;
+const { CUSTOM_BASE, ext, defRT, tiltList, addTilt, removeTilt, pickTarget, pushHistory, isTool, snapOn, wholeCell, entBox } = window.VoxelExt;
 
 const KEY = 'voxelcraft_diag_v1';
 const DEG_KEY = 'voxelcraft_diag_deg';
@@ -347,7 +347,7 @@ function restoreDiag(v) {
 }
 // ブロックの占める場所（世界の箱）。画面に出ているものは実際の形、まだのものは向きと大きさから計算
 function recBox(cc, q, s, ent) {
-  if (ent && ent.obj) return new THREE.Box3().setFromObject(ent.obj);
+  if (ent && ent.obj) return entBox(ent);
   const box = new THREE.Box3();
   const k = s || 1;
   for (let n = 0; n < 8; n++) {
