@@ -3999,7 +3999,8 @@ function hookSettings() {
   const dsec = document.createElement('div');
   dsec.innerHTML = `
     <h3>デバッグ・計測</h3>
-    <label class="chk" style="margin-top:6px"><input type="checkbox" id="extPerfProbe"> 計測表示（右上の描画の数値。原因の調査用）</label>`;
+    <label class="chk" style="margin-top:6px"><input type="checkbox" id="extPerfProbe"> 計測表示（右上の描画の数値。原因の調査用）</label>
+    <div style="margin-top:8px"><button type="button" id="extTiltBackup">傾きブロックの記録を保存（バックアップ・読み取りのみ）</button></div>`;
   sbox.insertBefore(dsec, closeBtn);
   document.getElementById('extAssetSave').addEventListener('click', () => exportAssets().catch(e => { console.error(e); toast('保存できませんでした'); }));
   document.getElementById('extAssetLoad').addEventListener('click', () => document.getElementById('extAssetFile').click());
@@ -4011,6 +4012,23 @@ function hookSettings() {
   buildQuickBar();
   document.getElementById('extTurbo').addEventListener('change', e => setTurbo(e.target.checked));
   hookFullscreen();
+  // 傾きブロックの記録をファイルに保存する（読み取りだけ。この端末に残っている記録を、消える前に退避するため）
+  const tbk = document.getElementById('extTiltBackup');
+  if (tbk) tbk.addEventListener('click', async () => {
+    // 2か所に保存されている（localStorage と IndexedDB）。両方を残す
+    let local = [], idb = [];
+    try { local = JSON.parse(localStorage.getItem('voxelcraft_tilt_v1') || '[]'); } catch (e) {}
+    try { const b = await VoxelExt.blobGet('idb:voxelcraft_tilt_v1'); if (b) idb = JSON.parse(b); } catch (e) {}
+    const data = { savedAt: new Date().toISOString(), localCount: local.length, idbCount: idb.length, local, idb };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'tilt-backup-' + Date.now() + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    toast('傾きブロックの記録を保存しました（件数：本体 ' + local.length + ' ／ 予備 ' + idb.length + '）');
+  });
   const pchk = document.getElementById('extPerfProbe');
   if (pchk) {
     pchk.checked = window.vcPerfProbeOn ? window.vcPerfProbeOn() : true;
