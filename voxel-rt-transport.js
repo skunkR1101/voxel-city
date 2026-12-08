@@ -11,6 +11,9 @@
 const RELAY_URL = 'https://voxel-room.hirashi.workers.dev';   // 中継サーバーのアドレス（公開してよい情報）
 const CLAIM_TIMEOUT_MS = 12000;
 const RECONNECT_MS = 3000;
+const HB_MS = 10000;            // 生きているか確かめる間隔（中継へ ping を送る）
+const DEAD_MS = 35000;          // この間、中継から何も届かなければ、つながりが止まったとみなして取り直す
+const MAX_TAKEN_TRIES = 60;     // 席がまだ使用中の間の取り直し回数（おおよそ数分）
 
 function tlog(m) { try { if (root.VoxelDebug) root.VoxelDebug.log('通信（中継）', m); } catch (e) {} }
 
@@ -68,6 +71,7 @@ async function openSocket(st, k, roomId) {
     }, CLAIM_TIMEOUT_MS);
     ws.onmessage = ev => {
       let m;
+      st.lastSeen = Date.now();          // 何か届いた＝つながっている（生きているかの確認に使う）
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (!done && m.t === 'welcome') { done = true; clearTimeout(timer); res(ws); return; }
       onMsg(st, m);
@@ -87,6 +91,7 @@ async function openSocket(st, k, roomId) {
 
 function onMsg(st, m) {
   if (!m || typeof m !== 'object') return;
+  if (m.t === 'pong') { st.pongSeen = true; return; }   // 中継が生きていると確かめられた（新しい中継のみ返す）
   if (m.t === 'roster') {
     const next = new Set((m.slots || []).filter(s => s !== st.slot));
     for (const s of [...st.roster]) if (!next.has(s)) goOffline(st, s);
@@ -137,17 +142,44 @@ function onDrop(st) {
   tlog('中継から切れました（自動で席を取り直します）');
   if (!st.closed) scheduleReconnect(st);
 }
-function scheduleReconnect(st) {
+// つなぎ直す。席がまだ使用中（古い接続が中継から消えていない）なら、消えるまで何度でも取り直す
+function scheduleReconnect(st, tries) {
+  const n = tries || 0;
+  const wait = Math.min(RECONNECT_MS + n * 1000, 8000);
   setTimeout(() => {
     if (st.closed || st.ws) return;
     openSocket(st, st.slot, st.room).then(ws => {
-      if (!ws) { tlog('席 ' + (st.slot + 1) + ' は、ほかの人が使い始めました'); st.closed = true; return; }
-      if (st.closed) { try { ws.close(); } catch (e) {} return; }
+      if (st.closed) { if (ws) { try { ws.close(); } catch (e) {} } return; }
+      if (!ws) {
+        if (n % 5 === 0) tlog('席 ' + (st.slot + 1) + ' がまだ使用中です。消えるまで取り直します');
+        if (n < MAX_TAKEN_TRIES) scheduleReconnect(st, n + 1);
+        else { tlog('席が戻らなかったので、つなぎ直しを止めました（入り直してください）'); st.closed = true; }
+        return;
+      }
       st.ws = ws;
+      st.lastSeen = Date.now();
       tlog('中継に戻りました');
       for (const f of st.readyFns) { try { f(); } catch (e) { console.error(e); } }
-    }).catch(() => scheduleReconnect(st));
-  }, RECONNECT_MS);
+    }).catch(() => scheduleReconnect(st, n + 1));
+  }, wait);
+}
+
+// 今のつながりを、生きていないものとして捨てて、すぐつなぎ直す（閉じる合図が届かないこともあるので、先に手放す）
+function dropNow(st, why) {
+  if (!st.ws) return;
+  const dead = st.ws;
+  tlog(why);
+  try { dead.close(); } catch (e) {}
+  onDrop(st);
+}
+// 定期的に生きているか確かめる。新しい中継は ping に pong を返す（古い中継では何もしない）
+function heartbeat(st) {
+  if (st.closed || !st.ws || st.ws.readyState !== 1) return;
+  if (st.pongSeen && Date.now() - st.lastSeen > DEAD_MS) {
+    dropNow(st, '中継からの応答が止まったので、つなぎ直します');
+    return;
+  }
+  try { st.ws.send(JSON.stringify({ ping: 1 })); } catch (e) {}
 }
 
 function createTransport() {
@@ -156,8 +188,18 @@ function createTransport() {
     conns: new Map(), roster: new Set(),
     onConn: null, pending: [], closed: false,
     onSnap: null, readyFns: [],
-    pw: '', auth: null
+    pw: '', auth: null,
+    lastSeen: 0, pongSeen: false, hb: null, hiddenAt: 0
   };
+  // 画面が長く隠れていた後（スリープ・別アプリから戻った時）は、古いつながりを捨てて取り直す
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') { st.hiddenAt = Date.now(); return; }
+      const was = st.hiddenAt;
+      st.hiddenAt = 0;
+      if (was && Date.now() - was > 3000 && st.ws && !st.closed) dropNow(st, '画面が戻ったので、中継につなぎ直します');
+    });
+  }
   const t = {
     myId: '',
     lastError: '',
@@ -177,6 +219,8 @@ function createTransport() {
       }
       if (!ws) { tlog('席 ' + (k + 1) + ' はほかの人が使っています'); return false; }
       st.ws = ws; st.room = roomId; st.slot = k; st.closed = false;
+      st.lastSeen = Date.now();
+      if (!st.hb) st.hb = setInterval(() => heartbeat(st), HB_MS);
       t.lastError = '';
       t.myId = roomId + '-' + k;
       tlog('席 ' + (k + 1) + ' を取りました');
@@ -213,6 +257,7 @@ function createTransport() {
     // 通信をすべて閉じて、席を空ける
     close() {
       st.closed = true;
+      if (st.hb) { clearInterval(st.hb); st.hb = null; }
       try { if (st.ws) st.ws.close(); } catch (e) {}
       st.ws = null; st.conns.clear(); st.roster = new Set();
       st.onConn = null; st.pending = [];
