@@ -4000,7 +4000,11 @@ function hookSettings() {
   dsec.innerHTML = `
     <h3>デバッグ・計測</h3>
     <label class="chk" style="margin-top:6px"><input type="checkbox" id="extPerfProbe"> 計測表示（右上の描画の数値。原因の調査用）</label>
-    <div style="margin-top:8px"><button type="button" id="extTiltBackup">傾きブロックの記録を保存（バックアップ・読み取りのみ）</button></div>`;
+    <div style="margin-top:8px"><button type="button" id="extTiltBackup">傾きブロックの記録を保存（バックアップ・読み取りのみ）</button></div>
+    <h3 style="margin-top:14px">旧ワールドから移植</h3>
+    <div style="margin-top:4px"><button type="button" id="extPartsExport">パーツを書き出す（カスタムブロック・モデル・線路・道路・車・人・傾きブロック）</button></div>
+    <div style="margin-top:6px"><button type="button" id="extPartsImport">パーツを読み込む（新ワールド用・今の内容は置き換わります）</button>
+      <input type="file" id="extPartsFile" accept="application/json" style="display:none"></div>`;
   sbox.insertBefore(dsec, closeBtn);
   document.getElementById('extAssetSave').addEventListener('click', () => exportAssets().catch(e => { console.error(e); toast('保存できませんでした'); }));
   document.getElementById('extAssetLoad').addEventListener('click', () => document.getElementById('extAssetFile').click());
@@ -4029,6 +4033,51 @@ function hookSettings() {
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
     toast('傾きブロックの記録を保存しました（件数：本体 ' + local.length + ' ／ 予備 ' + idb.length + '）');
   });
+  // ---- 旧ワールドのパーツを移植する（地形の編集は含めない）----
+  const PARTS_KEYS = ['voxelcraft_road_v1', 'voxelcraft_dia_v1', 'voxelcraft_station_v1', 'voxelcraft_train_v1',
+    'voxelcraft_traffic_v1', 'voxelcraft_crowd_v1', 'voxelcraft_ship_v1', 'voxelcraft_tilt_v1'];
+  const pex = document.getElementById('extPartsExport');
+  if (pex) pex.addEventListener('click', async () => {
+    try {
+      const storage = {};
+      for (const k of PARTS_KEYS) { const v = localStorage.getItem(k); if (v !== null) storage[k] = v; }
+      if (window.VoxelExt && VoxelExt.fullExtJson) { const ex = await VoxelExt.fullExtJson(); if (ex) storage['voxelcraft_ext_v1'] = ex; }
+      const data = { format: 'vcparts-1', savedAt: new Date().toISOString(), storage };
+      const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'voxelcraft-parts-' + Date.now() + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      toast('パーツを書き出しました（' + Object.keys(storage).length + ' 種類）');
+    } catch (e) { console.error(e); toast('書き出せませんでした'); }
+  });
+  const pim = document.getElementById('extPartsImport');
+  const pfile = document.getElementById('extPartsFile');
+  if (pim && pfile) {
+    pim.addEventListener('click', () => pfile.click());
+    pfile.addEventListener('change', async () => {
+      const f = pfile.files && pfile.files[0];
+      pfile.value = '';
+      if (!f) return;
+      let data;
+      try { data = JSON.parse(await f.text()); } catch (e) { toast('ファイルを読み取れませんでした'); return; }
+      if (!data || data.format !== 'vcparts-1' || !data.storage) { toast('パーツの書き出しファイルではありません'); return; }
+      if (!window.confirm('この端末のカスタムブロック・線路・道路・車・人などを、読み込んだ内容で置き換えます。よろしいですか？')) return;
+      try {
+        for (const k of [...PARTS_KEYS, 'voxelcraft_ext_v1']) {
+          if (!(k in data.storage)) continue;
+          const v = data.storage[k];
+          if (typeof v !== 'string') continue;
+          if (k === 'voxelcraft_ext_v1') { if (window.VoxelExt && VoxelExt.importExtJson) await VoxelExt.importExtJson(v); }
+          else if (k === 'voxelcraft_tilt_v1') { localStorage.setItem(k, v); if (window.VoxelExt && VoxelExt.blobPut) await VoxelExt.blobPut('idb:' + k, v); }
+          else localStorage.setItem(k, v);
+        }
+      } catch (e) { console.error(e); toast('読み込みを準備できませんでした'); return; }
+      location.reload();
+    });
+  }
   const pchk = document.getElementById('extPerfProbe');
   if (pchk) {
     pchk.checked = window.vcPerfProbeOn ? window.vcPerfProbeOn() : true;
