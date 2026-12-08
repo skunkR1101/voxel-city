@@ -262,9 +262,14 @@ function toast(t) {
   clearTimeout(toastT);
   toastT = setTimeout(() => toastEl.classList.remove('show'), 2600);
 }
+let draftLayers = null;   // フラット層の設定（新しいワールドを作るときに使う）
 function startSingle(fresh) {
   const v = document.getElementById('wsSeed').value;
   if (fresh) {
+    // 地形の種類（通常・フラット層）は、新しいワールドを作るときに決める（シードより先に反映する）
+    const tsel = document.getElementById('wsTerrain');
+    const flat = tsel && tsel.value === 'flat' && draftLayers && draftLayers.length;
+    if (typeof window.setFlatLayers === 'function') window.setFlatLayers(flat ? draftLayers.map(l => ({ t: l.t, n: l.n })) : null);
     applySeed(v, true);
     // 新しい世界を作るときだけ、保存された傾きブロック（0.5マスなど）も消す
     if (window.VoxelDiag && VoxelDiag.wipeStoredTilts) VoxelDiag.wipeStoredTilts();
@@ -312,6 +317,12 @@ function buildUI(hasPending) {
         <h2>シングルプレイ</h2>
         <input id="wsSeed" placeholder="シード（数値や文字。空欄でランダム）" autocomplete="off">
         <p class="note">同じシードを入れると、同じ地形になります。</p>
+        <label class="note" style="display:block;margin-top:8px">地形
+          <select id="wsTerrain" style="width:100%;box-sizing:border-box;background:#1f2b38;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:10px;font-size:15px;margin-top:6px">
+            <option value="normal">通常の地形（山・川・海）</option>
+            <option value="flat">フラット（層を積む）</option>
+          </select></label>
+        <div id="wsLayers" style="display:none;margin-top:8px"></div>
         <button class="btn" id="wsNew">新しいワールドで開始</button>
         ${hasPending ? '<button class="btn" id="wsResume">読み込んだワールドで開始</button>' : ''}
         <button class="btn sub" id="wsLoad">ファイルから読み込む（保存したワールド）</button>
@@ -336,6 +347,42 @@ function buildUI(hasPending) {
   document.body.appendChild(toastEl);
 
   document.getElementById('wsNew').addEventListener('click', () => startSingle(true));
+  // ---- フラット（層）の設定：下の段から順に積む ----
+  const lbox = document.getElementById('wsLayers');
+  const LS = 'background:#1f2b38;color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:8px;font-size:14px;';
+  document.getElementById('wsTerrain').addEventListener('change', e => {
+    lbox.style.display = e.target.value === 'flat' ? '' : 'none';
+    if (e.target.value === 'flat') renderLayers();
+  });
+  lbox.addEventListener('change', e => {
+    const i = Number(e.target.dataset.i), f = e.target.dataset.f;
+    if (!draftLayers || !draftLayers[i]) return;
+    if (f === 't') draftLayers[i].t = Number(e.target.value);
+    if (f === 'n') { let v = parseInt(e.target.value, 10); if (!(v >= 1)) v = 1; if (v > 400) v = 400; draftLayers[i].n = v; }
+    renderLayers();
+  });
+  lbox.addEventListener('click', e => {
+    if (e.target.id === 'wsLayerAdd') { draftLayers.push({ t: STONE, n: 1 }); renderLayers(); return; }
+    if (e.target.dataset && e.target.dataset.f === 'x') {
+      if (draftLayers.length <= 1) { toast('層は1つ以上必要です'); return; }
+      draftLayers.splice(Number(e.target.dataset.i), 1);
+      renderLayers();
+    }
+  });
+  function renderLayers() {
+    if (!draftLayers) draftLayers = [{ t: GRASS, n: 1 }, { t: DIRT, n: 3 }, { t: STONE, n: 20 }];
+    const choices = [['草', GRASS], ['土', DIRT], ['石', STONE], ['砂', SAND], ['砂利', GRAVEL], ['雪', SNOW], ['木材', PLANKS], ['丸石', COBBLE], ['岩盤', BEDROCK]];
+    const total = draftLayers.reduce((a, l) => a + l.n, 0);
+    lbox.innerHTML = '<p class="note">下の段から順に積みます（1段目が一番下）。層より下は奈落、層より上は空で、高さや地下の建築の制限はありません。合計 ' + total + ' 段</p>' +
+      draftLayers.map((l, i) => '<div style="display:flex;gap:6px;align-items:center;margin-top:6px">' +
+        '<span class="note" style="width:52px">' + (i + 1) + '段目</span>' +
+        '<select data-i="' + i + '" data-f="t" style="flex:1;min-width:0;' + LS + '">' +
+          choices.map(([n, v]) => '<option value="' + v + '"' + (v === l.t ? ' selected' : '') + '>' + n + '</option>').join('') +
+        '</select>' +
+        '<input data-i="' + i + '" data-f="n" type="number" min="1" max="400" value="' + l.n + '" style="width:72px;' + LS + '">' +
+        '<button data-i="' + i + '" data-f="x" type="button" style="' + LS + 'cursor:pointer">✕</button></div>').join('') +
+      '<button class="btn sub" id="wsLayerAdd" type="button">層を追加（一番上に積む）</button>';
+  }
   const resume = document.getElementById('wsResume');
   if (resume) resume.addEventListener('click', () => { hideTitle(); startGame(); });
   document.getElementById('wsLoad').addEventListener('click', () => document.getElementById('wsFile').click());

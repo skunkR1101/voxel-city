@@ -317,7 +317,7 @@
 // ============================================================
 const CS = 16;          // チャンクの一辺（ブロック数）
 const SEA = 62;         // 海面の高さ
-const BOTTOM = -64;     // 世界の底（岩盤）
+let BOTTOM = -64;        // 世界の底（岩盤）。フラット（層）の世界では奈落まで掘れるように下げる（setFlatLayers）
 const TCELL = 8;        // 木を配置する格子の一辺
 
 // 設定（localStorageに保存）
@@ -483,6 +483,46 @@ function surfaceHeight(x, z) {
   return h;
 }
 
+// ---------- フラット（層）の世界 ----------
+// window.flatLayers = [{t: 種類, n: 厚さ}, ...]（下の段から順）。null なら通常の地形。
+// 層は y=0 から上へ積む。層より下は奈落（空気・建築制限なし）、層より上は空（空気）。
+const FLAT_LAYERS_KEY = 'voxelcraft_world_layers_v1';
+const FLAT_FLOOR = -1000;   // 奈落の下限（これより深くは表示上の底として扱う）
+let _flatRef = null, _flatTops = null, _flatTotal = 0;
+function readFlatLayers() {
+  try {
+    const v = JSON.parse(localStorage.getItem(FLAT_LAYERS_KEY) || 'null');
+    if (!Array.isArray(v) || !v.length) return null;
+    const L = v.filter(l => l && Number.isInteger(l.t) && Number.isInteger(l.n) && l.n >= 1);
+    return L.length ? L : null;
+  } catch (e) { return null; }
+}
+function setFlatLayers(L) {
+  let ok = null;
+  if (Array.isArray(L) && L.length) ok = L.map(l => ({ t: l.t | 0, n: Math.max(1, Math.min(400, l.n | 0)) }));
+  window.flatLayers = ok;
+  BOTTOM = ok ? FLAT_FLOOR : -64;
+  _flatRef = null;
+  try { if (ok) localStorage.setItem(FLAT_LAYERS_KEY, JSON.stringify(ok)); else localStorage.removeItem(FLAT_LAYERS_KEY); } catch (e) {}
+}
+window.setFlatLayers = setFlatLayers;
+function flatPrep() {
+  const L = window.flatLayers;
+  if (!L) return null;
+  if (_flatRef !== L) {
+    _flatRef = L; _flatTops = []; let acc = 0;
+    for (const l of L) { acc += l.n; _flatTops.push(acc); }
+    _flatTotal = acc;
+  }
+  return { L, tops: _flatTops, total: _flatTotal };
+}
+function flatTypeAt(wy, P) {
+  for (let i = 0; i < P.tops.length; i++) if (wy < P.tops[i]) return P.L[i].t;
+  return AIR;
+}
+window.flatLayers = readFlatLayers();
+if (window.flatLayers) BOTTOM = FLAT_FLOOR;
+
 // 地表より下・上の地層を決める
 function terrainType(wx, wy, wz, h) {
   if (wy <= -60 && hash2(wx, wy, wz + 11) > 0.6) return BEDROCK;
@@ -597,6 +637,17 @@ function canopyTop(cx, cz) {
 }
 function generateChunkData(cx, cy, cz) {
   const ox = cx * CS, oy = cy * CS, oz = cz * CS;
+  // フラット（層）の世界：層だけを作る（木・川・山はなし）。層より上と奈落は空気
+  const FP = flatPrep();
+  if (FP) {
+    if (oy >= FP.total || oy + 15 < 0) return null;
+    const fd = new Uint16Array(4096);
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) {
+      const wy = oy + y;
+      fd[x + y * 16 + z * 256] = (wy < 0 || wy >= FP.total) ? AIR : flatTypeAt(wy, FP);
+    }
+    return fd;
+  }
   const H = new Int32Array(256);
   let maxH = -1e9;
   for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
@@ -1398,11 +1449,12 @@ function scanChunks(pcx, pcy, pcz) {
     if (!e) { e = makeEntry(k, cx, cy, cz); chunks.set(k, e); }
     if (!e.built || e.dirty) pend.push(e);
   };
+  const FLATP = flatPrep();
   for (let dz = -RD; dz <= RD; dz++) for (let dx = -RD; dx <= RD; dx++) {
     if (dx * dx + dz * dz > RD * RD + RD) continue;
     const cx = pcx + dx, cz = pcz + dz;
-    let mh = surfaceHeight(cx * CS + 8, cz * CS + 8);
-    mh = Math.max(mh,
+    let mh = FLATP ? FLATP.total : surfaceHeight(cx * CS + 8, cz * CS + 8);
+    if (!FLATP) mh = Math.max(mh,
       surfaceHeight(cx * CS, cz * CS), surfaceHeight(cx * CS + 15, cz * CS),
       surfaceHeight(cx * CS, cz * CS + 15), surfaceHeight(cx * CS + 15, cz * CS + 15));
     const top = Math.floor((mh + 26) / CS) + 1;
@@ -2697,6 +2749,7 @@ window.addEventListener('resize', resizeRenderer);
 
 // 出現地点（海より高い場所）を探す
 (function initSpawn() {
+  if (window.flatLayers) { const P = flatPrep(); player.pos.set(0.5, P.total + 2, 0.5); return; }
   let sx = 0, sz = 0;
   for (let i = 0; i < 200; i++) {
     if (surfaceHeight(sx, sz) > SEA + 2) break;

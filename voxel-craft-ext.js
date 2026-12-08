@@ -1164,7 +1164,7 @@ function colTopOf(x, z) {
   let v = colTopCache.get(k);
   if (v !== undefined) return v;
   v = BOTTOM - 1;
-  for (let y = LIGHT_SKY_TOP; y >= BOTTOM; y--) if (lightOpaque(getBlock(x, y, z))) { v = y; break; }
+  for (let y = LIGHT_SKY_TOP; y >= Math.max(BOTTOM, -160); y--) if (lightOpaque(getBlock(x, y, z))) { v = y; break; }
   colTopCache.set(k, v);
   return v;
 }
