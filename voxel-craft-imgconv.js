@@ -1,7 +1,9 @@
 /*
- * voxel-craft-imgconv.js — ブロック画像コンバータ（段階2：設定メニュー・位置プレビュー）
- * 段階2では、画像の読み込み・サイズ・位置・向きを決めて、白い半透明の枠で生成範囲を見せるところまで。
- * 生成（ブロック化・新しい64色のブロック・部屋への送信）は段階3で追加する。
+ * voxel-craft-imgconv.js — ブロック画像コンバータ（段階3：生成まで）
+ * 画像を、指定した幅×高さのマス目に合わせて、64色（RGBそれぞれ4段階）の単色ブロックで配置する。
+ * 64色のブロックは、固定のID（imgc0〜imgc63）で登録するので、部屋の相手にも同じブロックとして届く。
+ * 生成は、すでにブロックがあるところは残す（空いているところだけに置く）。
+ * 傾けた向きでも、マス目へ置き直す（ブロックは傾けず、軸に合わせて置く）。
  * 読み込み：voxel-craft-ext.js が読み込む（window.VoxelImgConv）。
  */
 (function () {
@@ -18,6 +20,7 @@
     pos: { x: 0, y: 0, z: 0 },
     prev: null,                 // 位置プレビューの表示（THREE.Group）
     prev_on: false,             // プレビューを表示中か
+    busy: false,                // 生成の途中か
   };
 
   function say(m) { try { if (typeof toast === 'function') toast(m); } catch (e) {} }
@@ -50,8 +53,7 @@
     c.height = Math.max(1, Math.round(bmp.height * k));
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     const w = bmp.width, h = bmp.height;
-    if (bmp.close) bmp.close();
-    return { name: file.name, w, h, thumb: c };
+    return { name: file.name, w, h, thumb: c, src: bmp };    // 生成では、元の画像から色を取る（閉じない）
   }
 
   // ---------- 生成範囲の位置と向き ----------
@@ -105,6 +107,98 @@
     group.quaternion.copy(pl.q);
     scene.add(group);
     st.prev = group;
+  }
+
+  // ---------- 生成（段階3）----------
+  function hex2(v) { return v.toString(16).padStart(2, '0'); }
+  function paletteHex(i) { const c = paletteRGB(i); return hex2(c[0]) + hex2(c[1]) + hex2(c[2]); }
+  const sleep0 = () => new Promise(r => setTimeout(r, 0));
+
+  // 画像を、幅×高さのマス目に合わせて、64色の番号にする（透明なところは 255）
+  function sampleGrid(img, W, H) {
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g2 = c.getContext('2d', { willReadFrequently: true });
+    g2.imageSmoothingEnabled = true;
+    g2.imageSmoothingQuality = 'high';
+    g2.drawImage(img.src, 0, 0, W, H);
+    const d = g2.getImageData(0, 0, W, H).data;
+    const out = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      out[i] = d[i * 4 + 3] < 128 ? 255 : quantize(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+    }
+    return out;
+  }
+
+  // 生成範囲の中にある、ブロックの置き場所（x,y,z）と、対応する画像の位置（px,py）を決める。
+  // 地面に平行：XZ の面（上から見て、上の行が北＝−Z）。垂直：XY の面（上の行が上）。
+  // 傾いた向きのときは、ブロックの中心がどちらの面に近いかで置くかを決める（軸に合わせて置く）。
+  function planCells(pl, W, H) {
+    const qi = pl.q.clone().invert();
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (const su of [-W / 2, W / 2]) for (const sv of [-H / 2, H / 2]) for (const sw of [-0.5, 0.5]) {
+      const local = pl.flat ? new THREE.Vector3(su, sw, sv) : new THREE.Vector3(su, sv, sw);
+      const wp = local.applyQuaternion(pl.q).add(pl.base);
+      x0 = Math.min(x0, wp.x); x1 = Math.max(x1, wp.x);
+      y0 = Math.min(y0, wp.y); y1 = Math.max(y1, wp.y);
+      z0 = Math.min(z0, wp.z); z1 = Math.max(z1, wp.z);
+    }
+    const out = [];
+    const p = new THREE.Vector3();
+    for (let y = Math.floor(y0); y <= Math.floor(y1); y++)
+      for (let z = Math.floor(z0); z <= Math.floor(z1); z++)
+        for (let x = Math.floor(x0); x <= Math.floor(x1); x++) {
+          p.set(x + 0.5, y + 0.5, z + 0.5).sub(pl.base).applyQuaternion(qi);
+          let u, v, w;
+          if (pl.flat) { u = p.x; v = p.z; w = p.y; } else { u = p.x; v = p.y; w = p.z; }
+          if (Math.abs(w) >= 0.5) continue;                       // 面の厚さ（ブロック1段分）
+          if (u < -W / 2 || u >= W / 2 || v < -H / 2 || v >= H / 2) continue;
+          const px = Math.min(W - 1, Math.floor(u + W / 2));
+          const py = pl.flat ? Math.floor(v + H / 2) : H - 1 - Math.floor(v + H / 2);   // 壁は上が行0（v が大きいほど上）
+          out.push([x, y, z, px, py]);
+        }
+    return out;
+  }
+
+  async function generate() {
+    if (st.busy) return;
+    if (!st.img) { say('先に画像を選んでください'); return; }
+    if (!window.VoxelExt || !VoxelExt.addSolidCubeDef) { say('ブロックの仕組みが読み込まれていません'); return; }
+    readInputs();
+    st.busy = true;
+    const btn = st.panel.querySelector('#icGen');
+    const info = st.panel.querySelector('#icInfo');
+    btn.disabled = true;
+    try {
+      // 64色のブロックを、まだ無ければ作る（固定のID。作るのは最初の1回だけ）
+      const ids = [];
+      for (let i = 0; i < 64; i++) {
+        info.textContent = '色のブロックを準備中…（' + (i + 1) + ' / 64）';
+        const id = await VoxelExt.addSolidCubeDef('imgc' + i, '画像色 #' + paletteHex(i), paletteRGB(i), '画像');
+        if (id == null) { say('ブロックを作れませんでした（登録できる数の上限かもしれません）'); return; }
+        ids[i] = id;
+        if (i % 8 === 7) await sleep0();
+      }
+      const grid = sampleGrid(st.img, st.W, st.H);
+      const cells = planCells(placement(), st.W, st.H);
+      let n = 0, k = 0;
+      for (const [x, y, z, px, py] of cells) {
+        const idx = grid[py * st.W + px];
+        if (idx === 255) continue;                       // 透明
+        if (getBlock(x, y, z) !== AIR) continue;         // すでにブロックがあるところは残す
+        setBlock(x, y, z, ids[idx]);
+        n++;
+        if (++k % 2000 === 0) { info.textContent = '生成中…（' + k + ' / ' + cells.length + '）'; await sleep0(); }
+      }
+      say('画像から ' + n + ' 個のブロックを生成しました');
+    } catch (e) {
+      console.error(e);
+      say('生成に失敗しました：' + (e && e.message ? e.message : e));
+    } finally {
+      st.busy = false;
+      btn.disabled = false;
+      refreshInfo();
+    }
   }
 
   // ---------- 画面（設定メニュー） ----------
@@ -171,7 +265,7 @@
       '<div style="font-size:12px;opacity:.7;margin-top:4px">持っている間に地面をタップすると、その場所が入ります</div></div>' +
       '<div style="display:flex;gap:6px;margin-top:10px">' +
       '<button id="icPrev" style="flex:1;padding:8px">位置プレビュー表示</button>' +
-      '<button id="icGen" style="flex:1;padding:8px" disabled>生成（段階3で有効）</button></div>' +
+      '<button id="icGen" style="flex:1;padding:8px">生成</button></div>' +
       '<div style="display:flex;gap:6px;margin-top:6px">' +
       '<button id="icHide" style="flex:1;padding:8px">プレビューを消す</button>' +
       '<button id="icClose" style="flex:1;padding:8px">閉じる</button></div>';
@@ -211,6 +305,7 @@
     });
     $('icHide').addEventListener('click', () => { st.prev_on = false; clearPreview(); });
     $('icClose').addEventListener('click', closePanel);
+    $('icGen').addEventListener('click', e => { e.stopPropagation(); generate(); });
 
     // 画面の下側に隠れても、このメニューは見切れずにスクロールできる（上の style の overflow:auto）
     const b = document.createElement('button');

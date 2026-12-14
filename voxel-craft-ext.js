@@ -5340,7 +5340,34 @@ async function applyRemoteExt(text) {
   lastRemoteExtText = text;
   return 'applied';
 }
+// 画像コンバータ用：単色の立方体を1つ作る。固定のID（aid）を付けるので、どの端末でも同じブロックとして読み替えられる
+function findDefByAid(aid) { return ext.defs.find(d => d.aid === aid) || null; }
+async function addSolidCubeDef(aid, name, rgb, category) {
+  const have = findDefByAid(aid);
+  if (have) return have.id;
+  const id = nextId();
+  if (id < 0) return null;
+  const cv = document.createElement('canvas');
+  cv.width = 16; cv.height = 16;
+  const g2 = cv.getContext('2d');
+  g2.fillStyle = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+  g2.fillRect(0, 0, 16, 16);
+  if (!ext.categories.includes(category)) ext.categories.push(category);
+  const def = {
+    id, aid, name, kind: 'cube', category, colorable: false,
+    texData: cv.toDataURL('image/png'),
+    sounds: { break: { type: 'none' }, place: { type: 'none' } },
+    alpha: 'cut'
+  };
+  ext.defs.push(def);
+  if (!saveExt()) { ext.defs.pop(); return null; }
+  if (window.VoxelCustom && VoxelCustom.unforget) VoxelCustom.unforget(VoxelCustom.defHash(def));
+  await registerDef(def);
+  return id;
+}
+
 window.VoxelExt = {
+  findDefByAid, addSolidCubeDef,
   T_TRAFFIC, T_CROWD, T_SOUND, T_PHONE, T_SHIP_MAKER, T_CANNON, T_ROAD_MAKER, TOOLS, CUSTOM_BASE, CUSTOM_MAX, ext, defRT, blockState, tiltList,
   keyOf, nextId, saveExt, applyRemoteState, stateOf, remeshAt, renderInventory, addTilt, removeTilt, pickTarget, pushHistory, isTool, registerDef, refreshHotbarVisuals, fullExtJson, importExtJson, blobGet, blobPut: blobWriteOp, blobDel: blobDelOp, setPlaceHook,
   applyRemoteExt, hydrated: () => hydrateReady, snapOn, wholeCell, entBox, makeModelInstance,
