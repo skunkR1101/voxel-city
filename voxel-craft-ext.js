@@ -410,11 +410,34 @@ function removeTilt(ent) {
     ent.obj.traverse(c => { if (c.isMesh && c.geometry) c.geometry.dispose(); });
   }
 }
+// 模型の形の箱（模型の原点から見た範囲）。部品の範囲から一度だけ計算して覚える
+function modelLocalBox(b) {
+  if (b.localBox) return b.localBox;
+  const box = new THREE.Box3();
+  for (const p of b.parts) {
+    if (!p.geo.boundingBox) p.geo.computeBoundingBox();
+    box.union(p.geo.boundingBox.clone().applyMatrix4(p.rel));
+  }
+  if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5));
+  b.localBox = box;
+  return box;
+}
 // ブロックの占める箱（世界の座標）。一括のものは、大きさ・向き・位置から計算する
 function entBox(ent) {
   const o = ent && ent.obj;
   if (!o) return new THREE.Box3();
   if (!ent.batch) return new THREE.Box3().setFromObject(o);
+  if (ent.batch.parts) {
+    // 傾いた模型（一括）：模型の実際の形を、いまの位置・向き・大きさで囲む（1ブロックの立方体にしない）
+    const lb = modelLocalBox(ent.batch);
+    const m4 = new THREE.Matrix4().compose(o.position, o.quaternion, o.scale);
+    const mb = new THREE.Box3();
+    for (let i = 0; i < 8; i++) {
+      const v = new THREE.Vector3((i & 1) ? lb.max.x : lb.min.x, (i & 2) ? lb.max.y : lb.min.y, (i & 4) ? lb.max.z : lb.min.z);
+      mb.expandByPoint(v.applyMatrix4(m4));
+    }
+    return mb;
+  }
   const box = new THREE.Box3();
   const h = 0.5 * o.scale.x;
   for (let i = 0; i < 8; i++) {
