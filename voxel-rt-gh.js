@@ -125,14 +125,42 @@ function mergeInto(room, entries) {
 }
 
 // 1つのファイルへ書く（書く前に、そのファイルの新しい内容を部屋へ取り込む）。戻り値：書いた件数
-async function writeWithMerge(c, room, path, message, pick) {
+// 大きい世界は、GitHub の1ファイルの上限を超えて保存できないので、いくつかのファイルに分けて保存する（-p1, -p2 …）
+const PART_LIMIT = 600000;   // 1ファイルの大きさの目安（文字数。GitHub の上限より十分小さい）
+function partPath(base, i) { return i === 0 ? base : base.replace(/\.json$/, '-p' + i + '.json'); }
+function splitParts(list) {
+  const parts = [];
+  let cur = [], size = 0;
+  for (const e of list) {
+    const n = JSON.stringify(e).length + 2;
+    if (cur.length && size + n > PART_LIMIT) { parts.push(cur); cur = []; size = 0; }
+    cur.push(e); size += n;
+  }
+  if (cur.length || parts.length === 0) parts.push(cur);
+  return parts;
+}
+// 分けたファイルを、番号の順に全部読む（無くなったところで止まる）。戻り値：[{sha, json}]
+async function readParts(c, base) {
+  const out = [];
+  for (let i = 0; ; i++) {
+    const f = await getFile(c, partPath(base, i));
+    if (!f) break;
+    out.push(f);
+  }
+  return out;
+}
+async function writeWithMerge(c, room, basePath, message, pick) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const cur = await getFile(c, path);
-    if (cur && cur.json && Array.isArray(cur.json.entries)) mergeInto(room, cur.json.entries);
-    const entries = [...room.kv.entries()].filter(pick);
-    const obj = { v: FILE_VERSION, room: room.roomId, saved: new Date().toISOString(), entries };
-    const r = await putFile(c, path, obj, cur ? cur.sha : null, message + room.roomId);
-    if (r !== 'conflict') return entries.length;
+    const have = await readParts(c, basePath);
+    for (const f of have) if (f.json && Array.isArray(f.json.entries)) mergeInto(room, f.json.entries);
+    const parts = splitParts([...room.kv.entries()].filter(pick));
+    let conflict = false, count = 0;
+    for (let i = 0; i < parts.length && !conflict; i++) {
+      const obj = { v: FILE_VERSION, room: room.roomId, saved: new Date().toISOString(), part: i, parts: parts.length, entries: parts[i] };
+      const r = await putFile(c, partPath(basePath, i), obj, have[i] ? have[i].sha : null, message + room.roomId);
+      if (r === 'conflict') conflict = true; else count += parts[i].length;
+    }
+    if (!conflict) return count;
   }
   throw new Error('ほかの人が同時に保存していて、保存できませんでした。もう一度押してください');
 }
@@ -149,9 +177,9 @@ async function saveRoom(room) {
 async function loadRoom(room) {
   const c = ghCfg();
   if (!c) throw new Error('GitHub のトークンが、この端末にありません');
-  const [cur, fine] = await Promise.all([getFile(c, pathOf(room.roomId)), getFile(c, finePathOf(room.roomId))]);
+  const [main, fine] = await Promise.all([readParts(c, pathOf(room.roomId)), readParts(c, finePathOf(room.roomId))]);
   let n = 0, found = false;
-  for (const f of [cur, fine]) {
+  for (const f of [...main, ...fine]) {
     if (!f || !f.json || !Array.isArray(f.json.entries)) continue;
     found = true;
     const k = mergeInto(room, f.json.entries);

@@ -259,12 +259,98 @@ function cubeRemove(p) {
   }
   b.items.length = last;
   b.n = last;
-  b.mesh.count = last;
+  for (const m of batchMeshes(b)) m.count = last;
   p.idx = -1;
   if (i !== last) b.items[i].write();    // 末尾から移した分を、空いた場所へ書き直す
 }
 
-// 傾きブロックを1つ置く（立方体は一括の表へ。模型などは今までどおり1つずつ）
+// ---- 傾いた模型の一括描画（模型は、部品ごとに1つの一括の表にまとめる）----
+// 部品の情報（rt.batchParts）は、チャンク内の模型と同じものを使う。傾き（向き・位置）は1つずつ書き込む。
+const modelBatches = new Map();        // 模型の種類ごと（色は1つずつ、表の中で付ける）
+const _mM4 = new THREE.Matrix4();
+const _mCol = new THREE.Color();
+function modelBatchable(id) {
+  if (id < CUSTOM_BASE) return false;
+  const rt = defRT.get(id);
+  return !!(rt && rt.ready && rt.template && rt.def && rt.def.kind === 'model' && modelBatchParts(rt));
+}
+function modelBatchFor(id) {
+  let b = modelBatches.get(id);
+  if (!b) {
+    const parts = modelBatchParts(defRT.get(id));
+    b = { id, n: 0, cap: 0, items: [], parts: parts.map(p => ({ geo: p.geo, rel: p.rel, mat: p.mat, base: p.base.clone(), mesh: null })) };
+    modelBatches.set(id, b);
+  }
+  return b;
+}
+// 一括の表（部品ごと）。立方体の表は b.mesh、模型は部品ごとの b.parts
+function batchMeshes(b) {
+  if (b.parts) return b.parts.map(p => p.mesh).filter(Boolean);
+  return b.mesh ? [b.mesh] : [];
+}
+// 模型の一括の表を、need 個入る大きさにする（足りなければ部品ごとに作り直して、中身を写す）
+function modelEnsure(b, need) {
+  if (b.cap >= need && b.parts.length && b.parts[0].mesh) return;
+  const cap = Math.max(64, need * 2);
+  for (const p of b.parts) {
+    const mesh = new THREE.InstancedMesh(p.geo, p.mat, cap);
+    mesh.count = b.n;
+    mesh.frustumCulled = false;
+    mesh.castShadow = shaderOn;
+    mesh.receiveShadow = shaderOn;
+    const col = new Float32Array(cap * 3);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(col, 3);
+    if (p.mesh) {
+      mesh.instanceMatrix.array.set(p.mesh.instanceMatrix.array.subarray(0, b.n * 16));
+      if (p.mesh.instanceColor) col.set(p.mesh.instanceColor.array.subarray(0, b.n * 3));
+      scene.remove(p.mesh);
+    }
+    scene.add(mesh);
+    p.mesh = mesh;
+  }
+  b.cap = cap;
+}
+// 更新する範囲だけを、GPUへ送る（まとめて送る範囲を広げていく）
+function markRange(attr, s, e) {
+  const r = attr.updateRange;
+  if (r && r.count >= 0) { const lo = Math.min(r.offset, s), hi = Math.max(r.offset + r.count, e); r.offset = lo; r.count = hi - lo; }
+  else if (r) { r.offset = s; r.count = e - s; }
+  attr.needsUpdate = true;
+}
+// 1体の傾いた模型の「代わり」。位置・向き・大きさ・表示を持ち、変えると部品ごとの表へ書き込む
+class ModelProxy {
+  constructor(b, idx, ent, colorHex) {
+    this.batch = b; this.idx = idx; this.ent = ent; this.colorHex = colorHex || null;
+    this.position = new THREE.Vector3();
+    this.quaternion = new THREE.Quaternion();
+    this.scale = new THREE.Vector3(1, 1, 1);
+    this._vis = true;
+  }
+  get visible() { return this._vis; }
+  set visible(v) { const nv = !!v; if (nv !== this._vis) { this._vis = nv; this.write(); } }
+  updateMatrixWorld() { this.write(); }
+  write() {
+    const b = this.batch;
+    if (!b.parts.length || !b.parts[0].mesh || this.idx < 0) return;
+    if (this._vis) _cM4.compose(this.position, this.quaternion, this.scale);
+    else _cM4.makeScale(0, 0, 0);
+    const s = this.idx;
+    for (const p of b.parts) {
+      const m = p.mesh;
+      _mM4.multiplyMatrices(_cM4, p.rel);
+      _mM4.toArray(m.instanceMatrix.array, s * 16);
+      markRange(m.instanceMatrix, s * 16, s * 16 + 16);
+      if (m.instanceColor) {
+        const c = this.colorHex ? _mCol.set(this.colorHex) : p.base;
+        const a = m.instanceColor.array;
+        a[s * 3] = c.r; a[s * 3 + 1] = c.g; a[s * 3 + 2] = c.b;
+        markRange(m.instanceColor, s * 3, s * 3 + 3);
+      }
+    }
+  }
+}
+
+// 傾きブロックを1つ置く（立方体は一括の表へ。模型も一括の表へ。ほかは1つずつ）
 function addTilt(id, c, q, st) {
   if (cubeReady(id)) {
     const b = cubeBatchFor(id, st);
@@ -275,6 +361,24 @@ function addTilt(id, c, q, st) {
     b.n++;
     b.mesh.count = b.n;
     p.position.set(c[0], c[1], c[2]);
+    p.quaternion.copy(q);
+    ent.obj = p;
+    p.write();
+    tiltList.push(ent);
+    tiltRev++;
+    return true;
+  }
+  if (modelBatchable(id)) {
+    const mb = modelBatchFor(id);
+    modelEnsure(mb, mb.n + 1);
+    const colored = !!(defRT.get(id).def.colorable && st && st.color);
+    const off = modelShift(id, q);
+    const ent = { id, c: [c[0], c[1], c[2]], q: q.clone(), st, obj: null, isModel: true, batch: mb };
+    const p = new ModelProxy(mb, mb.n, ent, colored ? st.color : null);
+    mb.items[mb.n] = p;
+    mb.n++;
+    for (const m of batchMeshes(mb)) m.count = mb.n;
+    p.position.set(c[0] + off.x, c[1] + off.y, c[2] + off.z);
     p.quaternion.copy(q);
     ent.obj = p;
     p.write();
@@ -327,6 +431,7 @@ window.setShader = function (on) {
   origSetShader(ext.turbo ? false : on);
   if (ext.turbo) applyRenderScale();
   for (const b of cubeBatches.values()) if (b.mesh) { b.mesh.castShadow = shaderOn; b.mesh.receiveShadow = shaderOn; }
+  for (const mb of modelBatches.values()) for (const m of batchMeshes(mb)) { m.castShadow = shaderOn; m.receiveShadow = shaderOn; }
 };
 // ブロックが変わったことを数える（当てた先の計算をやり直すための印）
 let worldRev = 0;
@@ -1820,6 +1925,24 @@ function pickTargetRaw() {
           bestT = r.t;
           best = { kind: 'tilt', ent: p.ent, point: _pickHit.copy(o).addScaledVector(d, r.t).clone(), normal: r.n, dist: r.t };
         }
+      }
+    }
+    // 傾いた模型（一括のもの）：外の箱で調べる（見た目より少し大きめに当たる）
+    for (const mb of modelBatches.values()) {
+      for (const p of mb.items) {
+        if (!p || !p._vis || p.idx < 0) continue;
+        const box = entBox(p.ent);
+        const hit = new THREE.Ray(o, d).intersectBox(box, new THREE.Vector3());
+        if (!hit) continue;
+        const t = hit.distanceTo(o);
+        if (t > 7 || t >= bestT) continue;
+        const ctr = box.getCenter(new THREE.Vector3());
+        const dv = hit.clone().sub(ctr);
+        const ax = Math.abs(dv.x), ay = Math.abs(dv.y), az = Math.abs(dv.z);
+        const normal = ax >= ay && ax >= az ? new THREE.Vector3(Math.sign(dv.x), 0, 0)
+          : ay >= az ? new THREE.Vector3(0, Math.sign(dv.y), 0) : new THREE.Vector3(0, 0, Math.sign(dv.z));
+        bestT = t;
+        best = { kind: 'tilt', ent: p.ent, point: hit, normal, dist: t };
       }
     }
     // 模型など（一括にしていないもの）は、今までどおり調べる
