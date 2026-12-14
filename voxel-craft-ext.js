@@ -84,15 +84,27 @@ const blockState = new Map();   // "x,y,z" -> { color, rot, qb }
 // ブロックの向き・色（カスタムブロックの状態）は、ワールドの保存と一緒に残す（再読み込みで向きが戻らないように）
 const BSTATE_KEY = 'voxelcraft_bstate_v1';
 let bstateSaved = null;
+// 形式：[場所, 向き(0〜3), 色 または null, 回転(4つの数) または null]。
+// 向きだけのもの（初期値と同じ）は保存しない。小さくして、保存領域の上限に当たりにくくする。
+// 古い形式（{color, rot, qb} の入ったもの）も読める。
 function loadBstate() {
   try {
     const arr = JSON.parse(localStorage.getItem(BSTATE_KEY) || '[]');
-    for (const [k, s] of arr) if (typeof k === 'string' && s) blockState.set(k, s);
+    for (const e of arr) {
+      if (!Array.isArray(e) || typeof e[0] !== 'string') continue;
+      if (e[1] && typeof e[1] === 'object' && !Array.isArray(e[1])) { blockState.set(e[0], e[1]); continue; }   // 古い形式
+      blockState.set(e[0], { rot: e[1] || 0, color: e[2] ?? null, qb: e[3] ?? null });
+    }
   } catch (e) { /* 読めないときは、向きだけ初期値にする */ }
 }
 function saveBstate() {
   const arr = [];
-  for (const [k, s] of blockState) if (s) arr.push([k, { color: s.color ?? null, rot: s.rot ?? 0, qb: s.qb ?? null }]);
+  for (const [k, s] of blockState) {
+    if (!s) continue;
+    const rot = s.rot || 0, color = s.color ?? null, qb = s.qb ? s.qb.map(v => Math.round(v * 10000) / 10000) : null;
+    if (!rot && !color && !qb) continue;
+    arr.push([k, rot, color, qb]);
+  }
   const json = arr.length ? JSON.stringify(arr) : '[]';
   if (json === bstateSaved) return;
   try { localStorage.setItem(BSTATE_KEY, json); bstateSaved = json; }
