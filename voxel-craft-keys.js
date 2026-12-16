@@ -79,9 +79,7 @@ function setCursorFree(v) {
   document.body.classList.toggle('vc-cursor-free', v);
   if (v) {
     if (document.pointerLockElement) document.exitPointerLock();
-    say('カーソル表示：ON（Tabで戻す）');
   } else {
-    say('カーソル表示：OFF');
     relock();
   }
 }

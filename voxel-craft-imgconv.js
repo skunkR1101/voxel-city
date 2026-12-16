@@ -175,7 +175,7 @@
       for (let i = 0; i < 64; i++) {
         info.textContent = '色のブロックを準備中…（' + (i + 1) + ' / 64）';
         const id = await VoxelExt.addSolidCubeDef('imgc' + i, '画像色 #' + paletteHex(i), paletteRGB(i), '画像');
-        if (id == null) { say('ブロックを作れませんでした（登録できる数の上限かもしれません）'); return; }
+        if (id == null) { say('色のブロックを登録できませんでした（保存領域がいっぱい、または登録できる数の上限です）'); return; }
         ids[i] = id;
         if (i % 8 === 7) await sleep0();
       }

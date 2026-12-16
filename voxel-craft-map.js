@@ -110,29 +110,58 @@ function mergeInto(key, cols) {
   if (changed) { imgCache.delete(key); dirty = true; }
 }
 
-function loadExplored() {
-  try {
-    const raw = localStorage.getItem(EXP_KEY);
-    if (!raw) return;
-    const obj = JSON.parse(raw);
-    for (const k of Object.keys(obj)) {
+// 探索の記録は IndexedDB に保存する（localStorage は全体で約5MBしかなく、地図の記録で埋まると、
+// カスタムブロックや向きの保存まで失敗するため）。昔の localStorage の記録は、読んだあと IndexedDB へ移す
+const MAP_DB = 'voxelcraft_map_db', MAP_STORE = 'kv', EXP_ID = 'explored';
+let exploredReady = false;   // 読み終わるまでは保存しない（空の状態で上書きしないため）
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(MAP_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(MAP_STORE);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function idbReq(mode, fn) {
+  return idbOpen().then(db => new Promise((res, rej) => {
+    const t = db.transaction(MAP_STORE, mode);
+    const q = fn(t.objectStore(MAP_STORE));
+    t.oncomplete = () => { db.close(); res(q ? q.result : undefined); };
+    t.onerror = () => { db.close(); rej(t.error); };
+    t.onabort = () => { db.close(); rej(t.error); };
+  }));
+}
+function fillExplored(obj) {
+  if (!obj || typeof obj !== 'object') return;
+  for (const k of Object.keys(obj)) {
       const r = obj[k];
       if (!r || !Array.isArray(r.y) || typeof r.c !== 'string' || r.c.length !== 768) continue;
       const c = [];
       for (let i = 0; i < 256; i++) c.push(r.c.substr(i * 3, 3));
       explored.set(k, { y: r.y, c });
     }
-  } catch (e) { /* 壊れていたら、記録は空から始める */ }
+}
+async function loadExplored() {
+  let obj = null;
+  try { obj = await idbReq('readonly', st => st.get(EXP_ID)); } catch (e) { obj = null; }
+  let old = false;
+  if (!obj) {
+    try { const raw = localStorage.getItem(EXP_KEY); if (raw) { obj = JSON.parse(raw); old = true; } } catch (e) { obj = null; }
+  }
+  try { fillExplored(obj); } catch (e) { /* 壊れていたら、記録は空から始める */ }
+  exploredReady = true;
+  if (old) dirty = true;                       // 移し替えのため、次に保存する
 }
 let saveTimer = 0;
-function saveExplored() {
-  if (!dirty) return;
+async function saveExplored() {
+  if (!dirty || !exploredReady) return;
   dirty = false;
   try {
     const obj = {};
     for (const [k, r] of explored) obj[k] = { y: r.y, c: r.c.join('') };
-    localStorage.setItem(EXP_KEY, JSON.stringify(obj));
-  } catch (e) { /* 保存できない（容量いっぱいなど）ときは、この回は諦める */ }
+    await idbReq('readwrite', st => st.put(obj, EXP_ID));
+    try { localStorage.removeItem(EXP_KEY); } catch (e) {}   // 移し終わったら、古い場所は空ける
+  } catch (e) { dirty = true; }                // 保存できなかったら、次の機会にもう一度
 }
 
 function recordAround() {

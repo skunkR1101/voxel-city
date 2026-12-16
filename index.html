@@ -2473,6 +2473,8 @@ document.addEventListener('pointerlockchange', () => {
     paused = false;
     overlayEl.style.display = 'none';
   } else if (!touchDevice() && started) {
+    // Tab でカーソルを出しているときは、案内（操作説明）の画面を出さない（スロットが隠れるため）
+    if (typeof cursorFree !== 'undefined' && cursorFree) return;
     paused = true;
     overlayEl.style.display = 'flex';
     releaseActions();
