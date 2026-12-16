@@ -1614,7 +1614,8 @@ function gatherInput() {
   return {
     fwd, side,
     jump: jumpHeld,
-    up: jumpHeld || touch.up,
+    // 飛行中の上昇は、着陸後の再ジャンプ防止（suppressJump）とは独立に、押している間ずっと効かせる
+    up: !!keys.Space || touch.jump || touch.up,
     down: !!(keys.ShiftLeft || keys.ShiftRight) || touch.down,
     sprint: !!(keys.ControlLeft || keys.ControlRight) || isDashing()
   };
@@ -2405,7 +2406,8 @@ window.addEventListener('keydown', e => {
   if (menuOpen) return;
   if (e.code === 'Space') {
     e.preventDefault();
-    if (!e.repeat) jumpPressed();
+    // 押しっぱなしの自動リピートは無視する（キーが離れてから次の1回だけ数える）
+    if (!e.repeat && !keys.Space) jumpPressed();
   }
   if (MOVE_KEYS.includes(e.code) && !e.repeat) {
     // 同じ移動キーを素早く2回押すとダッシュ

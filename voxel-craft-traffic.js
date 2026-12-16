@@ -34,9 +34,12 @@ const S = {
   cats: [],                // 分類の名前（リストで追加したもの）
   cars: [],
   spawnAcc: 0,
-  paused: false
+  paused: false,
+  parks: [],               // 駐車場（道の横に置く場所）
+  parkSeq: 1,
+  pcfg: { type: 'both', stopMin: 5, stopMax: 15, rnd: true, prob: 50, radius: 6 }   // 駐車の設定（次に置くものへ引き継ぐ）
 };
-const TP = { pend: null, mid: null, nextMid: false, color: null, undo: [], bus: false };
+const TP = { pend: null, mid: null, nextMid: false, color: null, undo: [], bus: false, parkOn: false };
 let markersDirty = true, lastMarkerKey = '';
 
 function nodeNear(p) {
@@ -101,6 +104,7 @@ function removeEdge(id) {
   if (b) b.in = b.in.filter(x => x !== id);
   S.edges.delete(id);
   for (const c of S.cars) if (c.e === id) c.dead = true;
+  S.parks = S.parks.filter(sp => { if (sp.e !== id) return true; if (sp.occ) sp.occ.dead = true; return false; });
   for (const n of [a, b]) if (n && !n.out.length && !n.in.length) S.nodes.delete(n.id);
   markersDirty = true;
 }
@@ -142,7 +146,9 @@ function saveNow() {
     nodes: [...S.nodes.values()].map(n => ({ id: n.id, p: [n.p.x, n.p.y, n.p.z], kmh: n.kmh, w: n.w,
       sp: n.sp ? { interval: n.sp.interval, busOn: n.sp.busOn, sw: n.sp.sw } : undefined })),
     edges: [...S.edges.values()].map(e => ({ id: e.id, a: e.a, b: e.b, pts: e.pts, color: e.color, bus: !!e.bus })),
-    customs: S.customs
+    customs: S.customs,
+    parks: S.parks.map(sp => ({ id: sp.id, e: sp.e, s: sp.s, side: sp.side, x: sp.x, y: sp.y, z: sp.z, ang: sp.ang, type: sp.type, rnd: sp.rnd, slope: sp.slope })),
+    parkSeq: S.parkSeq, pcfg: S.pcfg
   };
   try { localStorage.setItem(KEY, JSON.stringify(data)); }
   catch (e) { toast2('保存できませんでした（容量の上限。自分の車のモデルが大きすぎるかもしれません）'); }
@@ -156,6 +162,9 @@ function loadNow() {
   S.catOf = d.catOf && typeof d.catOf === 'object' ? d.catOf : {};
   S.cats = Array.isArray(d.cats) ? d.cats.filter(x => typeof x === 'string' && x) : [];
   S.customs = Array.isArray(d.customs) ? d.customs : [];
+  S.parkSeq = d.parkSeq || 1;
+  S.pcfg = Object.assign({ type: 'both', stopMin: 5, stopMax: 15, rnd: true, prob: 50, radius: 6 }, d.pcfg || {});
+  S.parks = (Array.isArray(d.parks) ? d.parks : []).map(p => Object.assign({}, p, { occ: null }));
   for (const n of d.nodes || []) {
     S.nodes.set(n.id, { id: n.id, p: new THREE.Vector3(n.p[0], n.p[1], n.p[2]), kmh: n.kmh || DEF_KMH, out: [], in: [], w: n.w || {}, sp: n.sp || null });
   }
@@ -174,6 +183,7 @@ function loadNow() {
     b.in.push(ed.id);
     if (a.w[ed.id] == null) a.w[ed.id] = 1;
   }
+  S.parks = S.parks.filter(sp => S.edges.has(sp.e));          // 道がなくなった駐車場は捨てる
   markersDirty = true;
 }
 
@@ -383,6 +393,7 @@ function groundP() {
 function tapGround() {
   const p = groundP();
   if (!p) { toast2('地面に向けてタップしてください'); return; }
+  if (TP.parkOn) { placePark(p); return; }
   const hit = nodeNear(p);
   if (!TP.pend) {
     if (hit && hit.out.length >= 2) { openNodePanel(hit.id); return; }   // 分岐の中心点 → 確率の設定
@@ -432,6 +443,7 @@ function undoLast() {
 function holdAt() {
   const p = groundP();
   if (!p) return;
+  if (TP.parkOn) { if (!removePark(p)) toast2('その近くに駐車場はありません'); return; }
   const hit = nodeNear(p);
   if (hit) { openNodePanel(hit.id); return; }
   let best = null, bd = 1.0;
@@ -478,8 +490,8 @@ function spawnOne(n) {
   const e = S.edges.get(eid);
   if (!e) return;
   // 出た直後に、同じ区間に車がいれば出さない
-  for (const c of S.cars) if (c.e === eid && c.s < v.len + 0.8) return;
-  S.cars.push({ vid: v.id, e: eid, s: 0, sp: 0, blocked: false, dead: false });
+  for (const c of S.cars) if (!c.park && c.e === eid && c.s < v.len + 0.8) return;
+  S.cars.push({ vid: v.id, e: eid, s: 0, sp: 0, blocked: false, dead: false, seen: {} });
 }
 // 次に進む区間を、重みで選ぶ。バスは、専用ラインがあればそれを優先。一般車は、専用ラインを通らない
 function pickOut(node, bus) {
@@ -495,10 +507,11 @@ function pickOut(node, bus) {
   return pool[pool.length - 1];
 }
 function simulate(dt) {
+  stepParks(dt);
   // 区間ごとの車（先頭が小さい s の順＝後ろから）
   const byEdge = new Map();
   for (const c of S.cars) {
-    if (c.dead) continue;
+    if (c.dead || c.park) continue;
     let l = byEdge.get(c.e);
     if (!l) { l = []; byEdge.set(c.e, l); }
     l.push(c);
@@ -506,7 +519,7 @@ function simulate(dt) {
   for (const l of byEdge.values()) l.sort((a, b) => b.s - a.s);     // 先頭（s が大きい）から
   const V = id => variants.get(id);
   for (const c of S.cars) {
-    if (c.dead) continue;
+    if (c.dead || c.park) continue;
     const e = S.edges.get(c.e);
     if (!e) { c.dead = true; continue; }
     const v = V(c.vid);
@@ -543,7 +556,7 @@ function simulate(dt) {
         const ie = S.edges.get(iid);
         if (!ie) continue;
         for (const o of S.cars) {
-          if (o.dead || o.e !== iid) continue;
+          if (o.dead || o.park || o.e !== iid) continue;
           const dn = ie.len - o.s;
           const ov = V(o.vid);
           const oBack = ov ? ov.back : 0.4;
@@ -556,6 +569,7 @@ function simulate(dt) {
       }
     }
     c.blocked = blocked;
+    if (!blocked && tryPark(c, v)) continue;                    // 駐車場に入る（この回は進まない）
     const target = blocked ? 0 : edgeSpeed(e);
     const dv = target - c.sp;
     c.sp += clampN(dv, -3.2 * dt, 2.0 * dt);                     // 滑らかに加速・減速
@@ -573,6 +587,206 @@ function simulate(dt) {
     }
   }
   S.cars = S.cars.filter(c => !c.dead);
+}
+
+// ============================================================
+// 5b. 駐車場（道の横に置く。両併用／自動車専用／バス専用）
+//  ・道具の「駐車場：置く」をONにして、道の横をタップ → 駐車場を置く（長押しで消す）
+//  ・走っている車が、手前の「見つける距離」に入ったら、確率で道から駐車場へ入る
+//  ・停まる時間は設定の範囲からランダム。向きは既定でランダム（OFFで道と平行）
+//  ・駐車中の車は道の上にいないので、後ろの車をふさがない。占有中の場所は使わない
+//  ・坂の上に置いた駐車場にはオレンジの目印が付く
+//  ・駐車の状態はこの端末だけで計算し、ほかの人へは送らない（通信量を増やさない）
+// ============================================================
+const PK_TYPE_NAME = { both: '両併用', car: '自動車専用', bus: 'バス専用' };
+const PK_COL = { both: '#7ddc6a', car: '#5ad2ff', bus: '#ffb347' };
+const PK_OFF = 1.7;        // 道の中心から駐車場の中心まで（車線の外側）
+const PK_REACH = 8;        // 道からこの距離以内でなければ置けない
+const PK_IN_T = 1.6;       // 入る動きの秒数
+const PK_OUT_T = 1.6;      // 出る動きの秒数
+const PK_SAFE = 2.5;       // 道へ戻るとき、この距離の中に車がいれば待つ
+const hPark = { im: null, cap: 0 };
+
+// 道の上の位置（車線の側。renderCars と同じ計算）
+function roadPos(e, s) {
+  const q = pointAt(e, s);
+  return { x: q.x - q.hz * LANE, y: q.y, z: q.z + q.hx * LANE, ang: Math.atan2(q.hx, q.hz) };
+}
+// 一番近い道の上の点（maxD 以内）
+function nearestRoad(p, maxD) {
+  let best = null, bd = maxD;
+  for (const e of S.edges.values()) {
+    for (let s = 0; s <= e.len + 0.01; s += 0.5) {
+      const ss = Math.min(s, e.len);
+      const q = pointAt(e, ss);
+      const d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (d < bd && Math.abs(q.y - p.y) < 3) { bd = d; best = { e, s: ss, q }; }
+    }
+  }
+  return best;
+}
+function parkTypeOK(sp, v) {
+  const bus = !!(v && v.bus);
+  if (sp.type === 'both') return true;
+  if (sp.type === 'bus') return bus;
+  return !bus;
+}
+
+// 駐車場を置く（今の設定の種類・向きで。設定は次の駐車場にも引き継ぐ）
+function placePark(p) {
+  const hit = nearestRoad(p, PK_REACH);
+  if (!hit) { toast2('道の近く（' + PK_REACH + 'マス以内）をタップしてください'); return; }
+  const { e, s, q } = hit;
+  // タップした側（道の右側か左側か）に置く
+  const side = ((p.x - q.x) * -q.hz + (p.z - q.z) * q.hx) >= 0 ? 1 : -1;
+  const x = q.x + side * (-q.hz) * PK_OFF, z = q.z + side * q.hx * PK_OFF;
+  for (const k of S.parks) if (Math.hypot(k.x - x, k.z - z) < 1.5) { toast2('そこには、もう駐車場があります'); return; }
+  const a = pointAt(e, Math.max(0, s - 1.5)), b = pointAt(e, Math.min(e.len, s + 1.5));
+  const slope = Math.abs(a.y - b.y) > 0.5;
+  const sp = {
+    id: S.parkSeq++, e: e.id, s, side, x, y: q.y, z,
+    ang: Math.atan2(q.hx, q.hz),
+    type: S.pcfg.type, rnd: !!S.pcfg.rnd, slope, occ: null
+  };
+  S.parks.push(sp);
+  saveSoon();
+  toast2(PK_TYPE_NAME[sp.type] + 'の駐車場を置きました' + (slope ? '（坂：オレンジの目印）' : ''));
+}
+// 長押しで、近くの駐車場を消す（中に車がいれば、その車も消える）
+function removePark(p) {
+  let best = null, bd = 1.5;
+  for (const sp of S.parks) {
+    const d = Math.hypot(sp.x - p.x, sp.z - p.z);
+    if (d < bd) { bd = d; best = sp; }
+  }
+  if (!best) return false;
+  if (best.occ) best.occ.dead = true;
+  S.parks = S.parks.filter(sp => sp !== best);
+  saveSoon();
+  toast2('駐車場を消しました');
+  return true;
+}
+
+// 走っている車が、手前の駐車場を見つけたら、確率で入る（一台が一か所につき一回だけ判定）
+function tryPark(c, v) {
+  if (!S.parks.length) return false;
+  const here = roadPos(S.edges.get(c.e), c.s);
+  if (!inLoaded(here.x, here.y, here.z)) return false;     // 読み込んでいる範囲の中だけ判定する
+  const R = S.pcfg.radius;
+  c.seen = c.seen || {};
+  for (const sp of S.parks) {
+    if (sp.occ || sp.e !== c.e || c.seen[sp.id]) continue;
+    const d = sp.s - c.s;
+    if (d < 0 || d > R) continue;
+    if (!parkTypeOK(sp, v)) continue;
+    c.seen[sp.id] = 1;
+    if (Math.random() * 100 >= S.pcfg.prob) continue;
+    startPark(c, sp);
+    return true;
+  }
+  return false;
+}
+function startPark(c, sp) {
+  const cur = roadPos(S.edges.get(c.e), c.s);
+  const cfg = S.pcfg;
+  const lo = Math.max(0, cfg.stopMin), hi = Math.max(lo, cfg.stopMax);
+  c.park = {
+    sp, ph: 'in', t: 0,
+    wait: lo + Math.random() * (hi - lo),
+    from: { x: cur.x, y: cur.y, z: cur.z },
+    to: { x: sp.x, y: sp.y, z: sp.z },
+    cur: { x: cur.x, y: cur.y, z: cur.z },
+    ang: sp.rnd ? (Math.random() * 2 - 1) * Math.PI : sp.ang,   // 向き：ランダム or 道と平行
+    exitAng: cur.ang, exitE: null, exitS: 0
+  };
+  c.sp = 0;
+  sp.occ = c;
+}
+// 道へ戻れるか（戻る先の近くに、ほかの車がいないか）
+function roadBusy(eid, s, self) {
+  for (const o of S.cars) {
+    if (o === self || o.dead || o.park || o.e !== eid) continue;
+    if (Math.abs(o.s - s) < PK_SAFE) return true;
+  }
+  return false;
+}
+// 駐車中の車の動き：入る → 停まる → 出る（道へ戻る）
+function stepParks(dt) {
+  for (const c of S.cars) {
+    const P = c.park;
+    if (!P || c.dead) continue;
+    if (!S.edges.get(P.sp.e) || !S.parks.includes(P.sp)) { c.dead = true; continue; }
+    if (P.ph === 'in') {
+      P.t += dt;
+      const k = Math.min(1, P.t / PK_IN_T);
+      P.cur = { x: P.from.x + (P.to.x - P.from.x) * k, y: P.from.y + (P.to.y - P.from.y) * k, z: P.from.z + (P.to.z - P.from.z) * k };
+      if (k >= 1) { P.ph = 'wait'; P.t = 0; P.cur = Object.assign({}, P.to); }
+    } else if (P.ph === 'wait') {
+      P.t += dt;
+      if (P.t >= P.wait) {
+        const e = S.edges.get(P.sp.e);
+        const s2 = Math.min(e.len, P.sp.s + 3);
+        const r = roadPos(e, s2);
+        P.exitE = e.id; P.exitS = s2;
+        P.exitAng = r.ang;
+        P.from = Object.assign({}, P.cur);
+        P.to = { x: r.x, y: r.y, z: r.z };
+        P.ph = 'out'; P.t = 0;
+      }
+    } else if (P.ph === 'out') {
+      P.t += dt;
+      const k = Math.min(1, P.t / PK_OUT_T);
+      P.cur = { x: P.from.x + (P.to.x - P.from.x) * k, y: P.from.y + (P.to.y - P.from.y) * k, z: P.from.z + (P.to.z - P.from.z) * k };
+      if (k >= 1 && !roadBusy(P.exitE, P.exitS, c)) {
+        c.e = P.exitE; c.s = P.exitS; c.sp = 0; c.blocked = false;
+        c.park = null;
+        P.sp.occ = null;
+      }
+    }
+  }
+}
+
+// 駐車場の目印（空きは種類の色、占有は赤、坂はオレンジの柱）
+function updateParkMarkers(show) {
+  if (!show || !S.parks.length) { fillIM(hPark, boxGeo, markMat, []); return; }
+  const list = [];
+  const red = new THREE.Color('#ff5a5a'), orange = new THREE.Color('#ff9800');
+  for (const sp of S.parks) {
+    if (!inLoaded(sp.x, sp.y, sp.z)) continue;
+    mq.setFromAxisAngle(mp.set(0, 1, 0), sp.ang);
+    mk.compose(mp.set(sp.x, sp.y + 0.1, sp.z), mq, ms.set(1.6, 0.12, 2.6));
+    list.push({ m: mk.clone(), c: sp.occ ? red : new THREE.Color(PK_COL[sp.type] || '#ffffff') });
+    if (sp.slope) {
+      mk.compose(mp.set(sp.x, sp.y + 0.6, sp.z), mq, ms.set(0.5, 0.9, 0.5));
+      list.push({ m: mk.clone(), c: orange });
+    }
+  }
+  fillIM(hPark, boxGeo, markMat, list);
+}
+
+// 駐車場の設定（種類・停まる時間・確率・見つける距離・向き）。変えたら保存し、次に置くものへ引き継ぐ
+function openParkSet() {
+  const c = S.pcfg;
+  openP('pset', `
+    <h2>駐車場の設定</h2>
+    <div class="rowv">停まる時間 <input id="pkMin" type="number" min="0" step="1" value="${c.stopMin}" style="width:64px"> 〜
+      <input id="pkMax" type="number" min="0" step="1" value="${c.stopMax}" style="width:64px"> 秒（ランダム）</div>
+    <div class="rowv">停まる確率 <input id="pkProb" type="number" min="0" max="100" step="5" value="${c.prob}" style="width:64px"> %（見つけたとき）</div>
+    <div class="rowv">見つける距離 <input id="pkRad" type="number" min="1" max="30" step="1" value="${c.radius}" style="width:64px"> マス（手前から）</div>
+    <div class="rowv"><label><input type="checkbox" id="pkRnd" ${c.rnd ? 'checked' : ''}> 停める向きはランダム（OFFで道と平行）</label></div>
+    <div class="rowv">次に置く駐車場の種類 <select id="pkType">
+      ${['both', 'car', 'bus'].map(t => `<option value="${t}" ${c.type === t ? 'selected' : ''}>${PK_TYPE_NAME[t]}</option>`).join('')}
+    </select></div>
+    <p class="note">駐車場：${S.parks.length}か所（両併用・自動車専用・バス専用）。駐車中の車は道をふさがず、占有中の場所は使われません。坂の上の駐車場にはオレンジの目印が付きます。設定は保存され、次に置く駐車場へ引き継がれます。</p>
+    <div class="rowv"><button class="btn" data-a="close">閉じる</button></div>`);
+  const bind = (id, fn) => document.getElementById(id).addEventListener('change', e => { fn(e.target); saveSoon(); });
+  bind('pkMin', el => { c.stopMin = clampN(Number(el.value) || 0, 0, 600); c.stopMax = Math.max(c.stopMax, c.stopMin); });
+  bind('pkMax', el => { c.stopMax = clampN(Number(el.value) || 0, c.stopMin, 600); });
+  bind('pkProb', el => { c.prob = clampN(Number(el.value) || 0, 0, 100); });
+  bind('pkRad', el => { c.radius = clampN(Number(el.value) || 1, 1, 30); });
+  bind('pkRnd', el => { c.rnd = !!el.checked; });
+  bind('pkType', el => { c.type = el.value; });
+  panel.querySelector('[data-a="close"]').addEventListener('click', closeP);
 }
 
 // ============================================================
@@ -609,15 +823,23 @@ function renderCars() {
     const list = groups.get(v.id) || [];
     let n = 0;
     for (const c of list) {
-      const e = S.edges.get(c.e);
-      if (!e) continue;
-      const q = pointAt(e, c.s);
-      // 車線（進行方向の右寄り）
-      const x = q.x + (-q.hz) * LANE, z = q.z + q.hx * LANE;
-      if (!inLoaded(x, q.y, z)) continue;                         // 範囲の外は描かない（計算は続ける）
+      let x, y, z, ang;
+      if (c.park) {
+        const P = c.park;
+        x = P.cur.x; y = P.cur.y; z = P.cur.z;
+        ang = P.ph === 'out' ? P.exitAng : P.ang;
+      } else {
+        const e = S.edges.get(c.e);
+        if (!e) continue;
+        const q = pointAt(e, c.s);
+        // 車線（進行方向の右寄り）
+        x = q.x + (-q.hz) * LANE; z = q.z + q.hx * LANE; y = q.y;
+        ang = Math.atan2(q.hx, q.hz);
+      }
+      if (!inLoaded(x, y, z)) continue;                           // 範囲の外は描かない（計算は続ける）
       if (n >= MAX_CARS) break;
-      carQ.setFromAxisAngle(carP.set(0, 1, 0), Math.atan2(q.hx, q.hz));
-      carP.set(x, q.y + 0.04, z);
+      carQ.setFromAxisAngle(carP.set(0, 1, 0), ang);
+      carP.set(x, y + 0.04, z);
       carTmp.compose(carP, carQ, carS);
       for (const im of v.ims) im.setMatrixAt(n, carTmp);
       n++;
@@ -695,6 +917,7 @@ function drawPending(g) {
 let markVisible = false, markChunkKey = '';
 function updateMarkers() {
   const show = holding() && started && !menuOpen && !paused;
+  updateParkMarkers(show);
   if (!show) {
     if (markVisible) {
       for (const h of [hMark, hJoint, hPend]) if (h.im) h.im.visible = false;
@@ -746,6 +969,8 @@ hud.innerHTML = `
     <button class="tbtn" data-a="undo">1つ戻す</button>
     <button class="tbtn" data-a="busline">バスライン：OFF</button>
     <button class="tbtn" data-a="set">車・出現の設定</button>
+    <button class="tbtn" data-a="park">駐車場：OFF</button>
+    <button class="tbtn" data-a="pset">駐車場の設定</button>
   </div>
   <div class="info" id="trInfo"></div>`;
 document.body.appendChild(hud);
@@ -757,6 +982,12 @@ hud.addEventListener('click', e => {
   else if (a === 'stop') { TP.pend = null; TP.mid = null; TP.nextMid = false; TP.color = null; toast2('ルートの途中を止めました'); }
   else if (a === 'undo') undoLast();
   else if (a === 'set') openSetPanel();
+  else if (a === 'park') {
+    TP.parkOn = !TP.parkOn;
+    b.textContent = '駐車場：' + (TP.parkOn ? '置く' : 'OFF');
+    toast2(TP.parkOn ? '道の横をタップすると駐車場を置きます（長押しで消す）' : '駐車場の配置を止めました');
+  }
+  else if (a === 'pset') openParkSet();
   else if (a === 'busline') {
     TP.bus = !TP.bus;
     b.textContent = 'バスライン：' + (TP.bus ? 'ON' : 'OFF');
@@ -768,7 +999,7 @@ function updateHud() {
   hud.classList.toggle('show', show);
   if (!show) return;
   const info = document.getElementById('trInfo');
-  const txt = TP.pend ? (TP.nextMid ? '中間点を待っています' : '終点を待っています（続けて伸ばせます）') : '始点をタップしてルートを引く（繋ぎ目をタップで分岐）';
+  const txt = TP.parkOn ? '駐車場：道の横をタップして置く（長押しで消す）' : TP.pend ? (TP.nextMid ? '中間点を待っています' : '終点を待っています（続けて伸ばせます）') : '始点をタップしてルートを引く（繋ぎ目をタップで分岐）';
   const t = `${txt}　｜　繋ぎ目 ${S.nodes.size}・区間 ${S.edges.size}・車 ${S.cars.length}`;
   if (info.textContent !== t) info.textContent = t;
 }
@@ -1125,7 +1356,7 @@ function frame(now) {
       sp.acc = (sp.acc || 0) + dt;
       if (sp.acc >= sp.interval) { sp.acc = 0; spawnOne(n); }
     }
-    if (fm === 'owner') VoxelFrame.publish('traffic', () => S.cars.map(packCar));
+    if (fm === 'owner') VoxelFrame.publish('traffic', () => S.cars.filter(c => !c.park).map(packCar));
   }
   renderCars();                                              // 車の位置は毎フレーム更新（動きを滑らかに保つ）
   if (everyN(4, 'traffic-mk')) updateMarkers();
