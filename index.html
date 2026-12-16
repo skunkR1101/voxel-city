@@ -2443,10 +2443,12 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 const LOOK_EDGE = 3;            // 画面の端からこの px 以内
 const LOOK_EDGE_SPEED = 1.8;    // 端にいるときの回る速さ（rad/秒。感度を掛ける）
 let lookLast = null, lookEdgeX = 0, lookEdgeY = 0;
-// 文字を入力中（チャットなど）は、視点を動かさない
+// チャットの入力欄に文字を打っている間だけ、視点を動かさない
+// （エディットの数値欄などにフォーカスが残っていても、視点は止めない）
 function typingNow() {
   const a = document.activeElement;
-  return !!(a && /INPUT|TEXTAREA/.test(a.tagName));
+  const chat = document.getElementById('rtChat');
+  return !!(a && chat && chat.contains(a) && /INPUT|TEXTAREA/.test(a.tagName));
 }
 // 視点を動かしてよい状態か（ゲーム中で、メニュー・パネル・入力を開いていない）
 function lookable() {
@@ -2463,8 +2465,7 @@ document.addEventListener('mousemove', e => {
     if (acts.place && !(e.buttons & 2)) stopAct('place');
   }
   // 上に重ねたボタン（ホットバーなど）の上では、視点を動かさない
-  const onUi = !!(e.target && e.target.closest && e.target.closest(UI_SEL));
-  if (!lookable() || onUi) { lookLast = null; lookEdgeX = lookEdgeY = 0; return; }
+  if (!lookable()) { lookLast = null; lookEdgeX = lookEdgeY = 0; return; }
   if (lookLast) {
     const k = 0.0022 * settings.sens;
     turnView((e.clientX - lookLast.x) * k, (e.clientY - lookLast.y) * k);
