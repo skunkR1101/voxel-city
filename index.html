@@ -2443,17 +2443,14 @@ window.addEventListener('contextmenu', e => e.preventDefault());
 const LOOK_EDGE = 3;            // 画面の端からこの px 以内
 const LOOK_EDGE_SPEED = 1.8;    // 端にいるときの回る速さ（rad/秒。感度を掛ける）
 let lookLast = null, lookEdgeX = 0, lookEdgeY = 0;
-function chatFocused() {
-  const b = document.getElementById('rtChat');
+// 文字を入力中（チャットなど）は、視点を動かさない
+function typingNow() {
   const a = document.activeElement;
-  return !!(b && a && b.contains(a) && /INPUT|TEXTAREA/.test(a.tagName));
+  return !!(a && /INPUT|TEXTAREA/.test(a.tagName));
 }
-function uiShown() {
-  const s = document.getElementById('settings');
-  return !!((s && s.classList.contains('show')) || document.querySelector('.ext-panel.show'));
-}
+// 視点を動かしてよい状態か（ゲーム中で、メニュー・パネル・入力を開いていない）
 function lookable() {
-  return started && !paused && !menuOpen && !chatFocused();
+  return started && !menuOpen && !typingNow();
 }
 function turnView(dyaw, dpitch) {
   player.yaw -= dyaw;
@@ -2465,7 +2462,9 @@ document.addEventListener('mousemove', e => {
     if (acts.break && !(e.buttons & 1)) stopAct('break');
     if (acts.place && !(e.buttons & 2)) stopAct('place');
   }
-  if (!lookable() || e.target !== canvas) { lookLast = null; lookEdgeX = lookEdgeY = 0; return; }
+  // 上に重ねたボタン（ホットバーなど）の上では、視点を動かさない
+  const onUi = !!(e.target && e.target.closest && e.target.closest(UI_SEL));
+  if (!lookable() || onUi) { lookLast = null; lookEdgeX = lookEdgeY = 0; return; }
   if (lookLast) {
     const k = 0.0022 * settings.sens;
     turnView((e.clientX - lookLast.x) * k, (e.clientY - lookLast.y) * k);
@@ -2484,8 +2483,9 @@ setInterval(() => {
 canvas.addEventListener('mousedown', e => {
   ensureAudio();
   if (!lookable()) return;
+  // 左ボタン：押している間、破壊を続ける。右ボタン：1回押すごとに1個だけ設置（押しっぱなしでは続けない）
   if (e.button === 0) startAct('break');
-  else if (e.button === 2) startAct('place');
+  else if (e.button === 2) doPlace();
 });
 window.addEventListener('mouseup', e => {
   if (e.button === 0) stopAct('break');
@@ -2717,7 +2717,7 @@ function frame(now) {
   updateTime(dt);
   updateSunDir();
 
-  paused = !started || (uiShown() && !chatFocused());
+  paused = !started;
   const inp = gatherInput();
   if (!paused && !menuOpen) updatePhysics(dt, inp);
   updateCamera();
