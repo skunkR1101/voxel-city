@@ -2437,19 +2437,53 @@ window.addEventListener('blur', () => {
 
 window.addEventListener('contextmenu', e => e.preventDefault());
 
+// ---------- 視点の操作（カーソルは常に表示。カーソルを動かすと視点が動く） ----------
+// ポインターロックは使わない（Chrome の「カーソルを表示するには…」案内を出さないため）。
+// 画面の端にカーソルがあるあいだは、端にいる間ずっと視点が回る（端で止まらないように）。
+const LOOK_EDGE = 3;            // 画面の端からこの px 以内
+const LOOK_EDGE_SPEED = 1.8;    // 端にいるときの回る速さ（rad/秒。感度を掛ける）
+let lookLast = null, lookEdgeX = 0, lookEdgeY = 0;
+function chatFocused() {
+  const b = document.getElementById('rtChat');
+  const a = document.activeElement;
+  return !!(b && a && b.contains(a) && /INPUT|TEXTAREA/.test(a.tagName));
+}
+function uiShown() {
+  const s = document.getElementById('settings');
+  return !!((s && s.classList.contains('show')) || document.querySelector('.ext-panel.show'));
+}
+function lookable() {
+  return started && !paused && !menuOpen && !chatFocused();
+}
+function turnView(dyaw, dpitch) {
+  player.yaw -= dyaw;
+  player.pitch = clamp(player.pitch - dpitch, -1.55, 1.55);
+}
 document.addEventListener('mousemove', e => {
   // 離したボタンの mouseup を取りこぼした場合に備えて、押していないのに続く長押し動作を止める
   if (!touchDevice()) {
     if (acts.break && !(e.buttons & 1)) stopAct('break');
     if (acts.place && !(e.buttons & 2)) stopAct('place');
   }
-  if (document.pointerLockElement !== canvas) return;
-  player.yaw -= e.movementX * 0.0022 * settings.sens;
-  player.pitch = clamp(player.pitch - e.movementY * 0.0022 * settings.sens, -1.55, 1.55);
+  if (!lookable() || e.target !== canvas) { lookLast = null; lookEdgeX = lookEdgeY = 0; return; }
+  if (lookLast) {
+    const k = 0.0022 * settings.sens;
+    turnView((e.clientX - lookLast.x) * k, (e.clientY - lookLast.y) * k);
+  }
+  lookLast = { x: e.clientX, y: e.clientY };
+  lookEdgeX = e.clientX <= LOOK_EDGE ? -1 : (e.clientX >= window.innerWidth - LOOK_EDGE ? 1 : 0);
+  lookEdgeY = e.clientY <= LOOK_EDGE ? -1 : (e.clientY >= window.innerHeight - LOOK_EDGE ? 1 : 0);
 });
+document.addEventListener('mouseleave', () => { lookLast = null; lookEdgeX = lookEdgeY = 0; });
+setInterval(() => {
+  if (!lookEdgeX && !lookEdgeY) return;
+  if (!lookable()) return;
+  const k = LOOK_EDGE_SPEED * 0.016 * settings.sens;
+  turnView(lookEdgeX * k, lookEdgeY * k);
+}, 16);
 canvas.addEventListener('mousedown', e => {
   ensureAudio();
-  if (!document.pointerLockElement) return;
+  if (!lookable()) return;
   if (e.button === 0) startAct('break');
   else if (e.button === 2) startAct('place');
 });
@@ -2467,19 +2501,7 @@ canvas.addEventListener('click', () => {
   }
 });
 
-// ポインターロック状態による一時停止
-document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement) {
-    paused = false;
-    overlayEl.style.display = 'none';
-  } else if (!touchDevice() && started) {
-    // Tab でカーソルを出しているときは、案内（操作説明）の画面を出さない（スロットが隠れるため）
-    if (typeof cursorFree !== 'undefined' && cursorFree) return;
-    paused = true;
-    overlayEl.style.display = 'flex';
-    releaseActions();
-  }
-});
+// 一時停止：設定・パネルを開いている間は止める（ポインターロックを使わないので、毎フレームここで判定する）
 
 function startGame() {
   ensureAudio();
@@ -2695,6 +2717,7 @@ function frame(now) {
   updateTime(dt);
   updateSunDir();
 
+  paused = !started || (uiShown() && !chatFocused());
   const inp = gatherInput();
   if (!paused && !menuOpen) updatePhysics(dt, inp);
   updateCamera();

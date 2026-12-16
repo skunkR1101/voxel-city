@@ -18,7 +18,8 @@
 if (window.__vcKeys) return;               // 二重に読み込まれても一度だけ
 window.__vcKeys = true;
 
-let cursorFree = false;                    // Tab で切り替える「カーソル表示」
+// カーソルは常に表示する（Tab による切り替えは廃止）。ポインターロックは使わないので、要求はすべて断る
+let cursorFree = true;
 
 // ---------- 小さな補助 ----------
 function el(id) { return document.getElementById(id); }
@@ -72,15 +73,6 @@ function relock() {
   if (cv && cv.requestPointerLock && playing() && !touchDevice()) {
     const p = cv.requestPointerLock();
     if (p && p.catch) p.catch(() => {});
-  }
-}
-function setCursorFree(v) {
-  cursorFree = v;
-  document.body.classList.toggle('vc-cursor-free', v);
-  if (v) {
-    if (document.pointerLockElement) document.exitPointerLock();
-  } else {
-    relock();
   }
 }
 // ゲーム画面をタップ・クリックしたら、入力欄（数値・チャットなど）の入力は終える。残ったままだと Tab などが効かなくなる
@@ -139,12 +131,6 @@ window.addEventListener('keydown', e => {
       if (hd) hd.textContent = 'チャット ▾';
       if (document.pointerLockElement) document.exitPointerLock();
       input.focus();
-      return;
-    }
-    case 'Tab': {
-      if (!gameStarted() || e.repeat) return;
-      eat(e);
-      setCursorFree(!cursorFree);
       return;
     }
     case 'KeyQ': {
@@ -235,6 +221,6 @@ setInterval(checkMenus, 300);
 
 // カーソル表示中は、マウスの操作が画面の上で使えるように、カーソルの形を通常にする
 const st = document.createElement('style');
-st.textContent = 'body.vc-cursor-free, body.vc-cursor-free canvas { cursor: default !important; }';
+st.textContent = 'body, body canvas { cursor: default !important; }';
 document.head.appendChild(st);
 })();
