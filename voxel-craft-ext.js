@@ -2963,6 +2963,15 @@ function syncRotBar() {
 // ============================================================
 const WE_TOOLS = [T_WAND, T_DROPPER, T_FILL, T_COPY, T_PASTE, T_PASTE_ROT];
 const PASTE_TOOLS = [T_PASTE, T_PASTE_ROT];
+// 持ち替えの順番（ワールドエディットの5つ。ペースト前の回転・反転は含めない）
+const SW_ORDER = [T_WAND, T_DROPPER, T_FILL, T_COPY, T_PASTE];
+// 持ち替え：今の一枠のまま、次のワールドエディットの道具に変える（ステッキ→スポイト→フィル→コピー→ペースト→ステッキ）
+function cycleWE() {
+  const cur = SW_ORDER.indexOf(HOTBAR[selIdx]);
+  const next = SW_ORDER[(cur + 1) % SW_ORDER.length];
+  useSlotItem(next);
+  toast(`「${TOOLS[next].name}」に持ち替えました`);
+}
 const edBtns = {};
 const ED_STYLE = 'position:fixed;z-index:6;width:58px;height:58px;box-sizing:border-box;border-radius:10px;' +
   'background:rgba(20,30,45,.72);color:#fff;border:1px solid rgba(255,255,255,.45);font:13px system-ui,sans-serif;' +
@@ -2974,7 +2983,8 @@ function buildEditBar() {
     ['edRot', '回転', () => { ext.pasteOpt.rot = (ext.pasteOpt.rot + 1) % 4; pasteDirty = true; toast(`ペースト：回転 ${ext.pasteOpt.rot * 90}°`); }],
     ['edPitch', '縦回転', () => { ext.pasteOpt.pitch = ((ext.pasteOpt.pitch || 0) + 1) % 4; pasteDirty = true; toast(`ペースト：縦回転 ${ext.pasteOpt.pitch * 90}°`); }],
     ['edFlipX', '左右反転', () => { ext.pasteOpt.mx = !ext.pasteOpt.mx; pasteDirty = true; toast(`ペースト：左右反転 ${ext.pasteOpt.mx ? 'ON' : 'OFF'}`); }],
-    ['edFlipZ', '前後反転', () => { ext.pasteOpt.mz = !ext.pasteOpt.mz; pasteDirty = true; toast(`ペースト：前後反転 ${ext.pasteOpt.mz ? 'ON' : 'OFF'}`); }]
+    ['edFlipZ', '前後反転', () => { ext.pasteOpt.mz = !ext.pasteOpt.mz; pasteDirty = true; toast(`ペースト：前後反転 ${ext.pasteOpt.mz ? 'ON' : 'OFF'}`); }],
+    ['edSwitch', '持ち替え', () => cycleWE()]
   ];
   for (const [id, label, fn] of specs) {
     const b = document.createElement('button');
@@ -2983,6 +2993,8 @@ function buildEditBar() {
     b.className = 'vcTb';
     b.textContent = label;
     b.style.cssText = ED_STYLE;
+    // 持ち替えは、ホットバーや画面の他のボタンと重ならない左下に置く
+    if (id === 'edSwitch') b.style.cssText += ';left:12px;bottom:250px;width:96px;height:48px;font-size:15px;font-weight:700;';
     b.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); fn(); });
     b.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
     document.body.appendChild(b);
@@ -2998,6 +3010,7 @@ function syncEditBar() {
   edBtns.edUndo.style.display = we ? 'block' : 'none';
   edBtns.edRedo.style.display = we ? 'block' : 'none';
   for (const k of ['edRot', 'edPitch', 'edFlipX', 'edFlipZ']) edBtns[k].style.display = pa ? 'block' : 'none';
+  edBtns.edSwitch.style.display = (live && SW_ORDER.includes(id)) ? 'block' : 'none';
 }
 
 function updatePaste() {
@@ -3183,6 +3196,51 @@ function setSlotVisual(i) {
 }
 function refreshHotbarVisuals() {
   for (let i = 0; i < slotEls.length; i++) setSlotVisual(i);
+}
+// ---- アイテムスロットの段（2段目を追加できる）。2段目は上、1段目は下に並ぶ ----
+const SLOT_ROWS_KEY = 'voxelcraft_slot_rows_v1';
+function slotRowsOn() { return HOTBAR.length > 9; }
+function slotLayout() {
+  const two = slotRowsOn();
+  hotbarEl.classList.toggle('two', two);
+  slotEls.forEach((el, i) => {
+    el.style.order = two ? String(i >= 9 ? i - 9 : i + 9) : '';
+    const n = el.querySelector('.num');
+    if (n) n.textContent = String((i % 9) + 1);
+  });
+}
+function setSlotRows(two) {
+  if (two === slotRowsOn()) return true;
+  if (two) {
+    while (HOTBAR.length < 18) HOTBAR.push(0);
+    for (let i = 9; i < 18; i++) {
+      const d = document.createElement('div');
+      d.className = 'slot';
+      d.innerHTML = '<div class="sw"></div><span class="num"></span>';
+      d.addEventListener('click', e => { e.stopPropagation(); selectSlot(i); });
+      const plus = document.getElementById('bagPlus');
+      if (plus) hotbarEl.insertBefore(d, plus); else hotbarEl.appendChild(d);
+      slotEls.push(d);
+    }
+  } else {
+    // 2段目に物が入っているときは、先に空けてもらう（物を消さないため）
+    if (HOTBAR.slice(9).some(Boolean)) { toast('2段目のアイテムを先にバックパックへ移してください'); return false; }
+    HOTBAR.length = 9;
+    for (let i = 9; i < slotEls.length; i++) slotEls[i].remove();
+    slotEls.length = 9;
+    if (selIdx > 8) selectSlot(0);
+  }
+  slotLayout();
+  refreshHotbarVisuals();
+  try { localStorage.setItem(SLOT_ROWS_KEY, two ? '2' : '1'); } catch (e) {}
+  return true;
+}
+function installSlotRowStyle() {
+  const st = document.createElement('style');
+  st.textContent = '#hotbar.two{flex-wrap:wrap;width:calc(9*46px + 8*4px + 8px);position:relative}' +
+    '#hotbar.two #bagPlus{position:absolute;left:100%;margin-left:6px;bottom:4px}' +
+    'body.touch #hotbar.two{width:calc(9*34px + 8*3px + 8px)}';
+  document.head.appendChild(st);
 }
 
 // ============================================================
@@ -5060,7 +5118,10 @@ function buildBagPanel() {
       </div>
     </div>
     <p class="bag-note" id="bagNote"></p>
-    <div class="ext-row" style="margin-top:6px"><button class="ext-btn sub" id="bagClose">閉じる</button></div>
+    <div class="ext-row" style="margin-top:6px;justify-content:space-between;align-items:center">
+      <button class="ext-btn sub" id="bagClose">閉じる</button>
+      <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none"><input type="checkbox" id="slotRowsChk"> アイテムスロットの段を追加</label>
+    </div>
   </div></div>`;
   document.body.appendChild(wrap.firstElementChild);
 
@@ -5079,6 +5140,12 @@ function buildBagPanel() {
     if (cell) onBagCell(cell);
   });
   document.getElementById('bagClose').addEventListener('click', () => closePanel());
+  // 「アイテムスロットの段を追加」：2段目を出す／しまう（保存される）
+  const rowsChk = document.getElementById('slotRowsChk');
+  rowsChk.addEventListener('change', () => { if (!setSlotRows(rowsChk.checked)) rowsChk.checked = slotRowsOn(); });
+  installSlotRowStyle();
+  try { if (localStorage.getItem(SLOT_ROWS_KEY) === '2') setSlotRows(true); } catch (e) {}
+  slotLayout();
 
   // 「＋」ボタン（ホットバーの右）
   const hb = document.getElementById('hotbar');
@@ -5141,26 +5208,58 @@ function renderBag() {
   document.getElementById('bagNote').textContent = picking
     ? `「${bagNameOf(bagPick)}」を持っています。バックパックかアイテムスロットをタップすると入ります。`
     : 'アイテムをタップしてから、バックパックかアイテムスロットをタップすると入ります。ダブルタップで空欄にできます。';
+  const rowsChk = document.getElementById('slotRowsChk');
+  if (rowsChk) rowsChk.checked = slotRowsOn();
   setupSkinPreview();
 }
 
-let bagFrom = null;     // バックパックから持ち出したもの（移動元）{ key, h, i }
+let bagFrom = null;     // 持ち出したものの元の場所 { key, h, i, rect, ej }（ej: 押し出されて持っているもの）
+// 入れ替え・持ち替えのとき、アイテムがさっと移動するアニメーション
+function flyIcon(rectFrom, rectTo, id) {
+  if (!rectFrom || !rectTo || !id) return;
+  const d = document.createElement('div');
+  d.style.cssText = `position:fixed;z-index:2147483600;pointer-events:none;left:${rectFrom.left}px;top:${rectFrom.top}px;` +
+    `width:${rectFrom.width}px;height:${rectFrom.height}px;transition:transform .24s ease-out,opacity .24s ease-out;opacity:1;`;
+  d.innerHTML = bagIconHtml(id);
+  if (d.firstElementChild) d.firstElementChild.style.cssText += ';width:100%;height:100%;';
+  document.body.appendChild(d);
+  const dx = rectTo.left - rectFrom.left, dy = rectTo.top - rectFrom.top;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    d.style.transform = `translate(${dx}px, ${dy}px)`;
+    d.style.opacity = '0.3';
+  }));
+  setTimeout(() => d.remove(), 320);
+}
 function onBagCell(cell) {
   const isHot = cell.dataset.h !== undefined;
   const i = Number(isHot ? cell.dataset.h : cell.dataset.b);
   const key = (isHot ? 'h' : 'b') + i;
   if (bagPick !== null) {
     const from = bagFrom;
-    bagFrom = null;
-    if (from && from.key === key) {                           // 同じ場所をもう一度タップ → 取り消し
-      bagPick = null; bagLastKey = ''; renderBag(); return;
+    if (from && from.key === key) {                           // 同じ場所をもう一度タップ
+      if (!from.ej) { bagFrom = null; bagPick = null; bagLastKey = ''; renderBag(); }
+      else toast('別の場所をタップして入れてください');
+      return;
     }
-    if (from) { if (from.h) HOTBAR[from.i] = 0; else bag[from.i] = 0; }   // 移動元を空ける
-    if (isHot) { HOTBAR[i] = bagPick; selectSlot(i); refreshHotbarVisuals(); }
-    else bag[i] = bagPick;
+    bagFrom = null;
+    const picked = bagPick;
+    const rectTo = cell.getBoundingClientRect();
+    // 移動元を空ける（押し出されて持っているものは、もう欄にないので何もしない）
+    if (from && !from.ej) { if (from.h) HOTBAR[from.i] = 0; else bag[from.i] = 0; }
+    if (from && from.rect) flyIcon(from.rect, rectTo, picked);
+    // 移動先にあったものは、欄から追い出して、今度は持つ（別の場所へ移せる）
+    const old = isHot ? HOTBAR[i] : bag[i];
+    if (isHot) HOTBAR[i] = picked; else bag[i] = picked;
+    if (isHot) { selectSlot(i); refreshHotbarVisuals(); }
     saveBag();
-    toast(`「${bagNameOf(bagPick)}」を入れました`);
-    bagPick = null;
+    if (old) {
+      bagPick = old;
+      bagFrom = { key, h: isHot, i, rect: rectTo, ej: true };
+      toast(`「${bagNameOf(old)}」が押し出されました。移動先をタップしてください`);
+    } else {
+      bagPick = null;
+      toast(`「${bagNameOf(picked)}」を入れました`);
+    }
     bagLastKey = '';
     renderBag();
     return;
@@ -5174,9 +5273,11 @@ function onBagCell(cell) {
     return;
   }
   bagLastKey = key; bagLastT = now;
-  if (!isHot && bag[i]) {                                    // バックパックのアイテムをタップ → 持つ（次にスロットかバックパックをタップで入る）
-    bagPick = bag[i];
-    bagFrom = { key, h: false, i };
+  const cur = isHot ? HOTBAR[i] : bag[i];
+  if (cur) {                                                 // 中身のある場所をタップ → 持つ（次にどこかをタップで入る）
+    bagPick = cur;
+    bagFrom = { key, h: isHot, i, rect: cell.getBoundingClientRect(), ej: false };
+    if (isHot) selectSlot(i);
     renderBag();
     return;
   }

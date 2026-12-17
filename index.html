@@ -2237,7 +2237,9 @@ function selectSlot(i) {
   if (acts.break || acts.place) releaseActions();
   selIdx = i;
   slotEls.forEach((el, j) => el.classList.toggle('sel', j === i));
-  hotLabel.textContent = BLOCK_INFO[HOTBAR[i]].name;
+  // 空欄・道具・カスタムブロックでも、名前を出せるようにする（空欄は「空欄」）
+  const bi = BLOCK_INFO[HOTBAR[i]];
+  hotLabel.textContent = bi ? bi.name : (typeof bagNameOf === 'function' ? bagNameOf(HOTBAR[i]) : '');
 }
 
 // ============================================================
@@ -2418,7 +2420,8 @@ window.addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
-    if (n >= 1 && n <= 9) selectSlot(n - 1);
+    // 数字キーは、今いる段（1段目・2段目）の中の1〜9番を選ぶ
+    if (n >= 1 && n <= 9) selectSlot((selIdx >= 9 && HOTBAR.length > 9 ? 9 : 0) + n - 1);
   }
   if (e.code === 'KeyF' && !e.repeat) toggleFly();
   if (e.code === 'KeyL' && !e.repeat) { setShader(!shaderOn); saveSettings(); }
