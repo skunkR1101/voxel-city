@@ -4987,6 +4987,13 @@ window.addEventListener('keydown', e => {
   if (e.code === 'KeyY') { ext.pasteOpt.rot = (ext.pasteOpt.rot + 1) % 4; pasteDirty = true; toast(`ペースト：回転 ${ext.pasteOpt.rot * 90}°`); }
   if (e.code === 'KeyU') { ext.pasteOpt.mx = !ext.pasteOpt.mx; pasteDirty = true; toast(`ペースト：X反転 ${ext.pasteOpt.mx ? 'ON' : 'OFF'}`); }
   if (e.code === 'KeyI') { ext.pasteOpt.mz = !ext.pasteOpt.mz; pasteDirty = true; toast(`ペースト：Z反転 ${ext.pasteOpt.mz ? 'ON' : 'OFF'}`); }
+  // X：吸着のON/OFF（画面の「吸着」ボタンと同じ）
+  if (e.code === 'KeyX') { setSnapOn(!snapOn()); syncQuickBar(); toast(`吸着：${snapOn() ? 'ON' : 'OFF'}`); }
+  // H：ワールドエディットの持ち替え（持ち替えボタンと同じ。ワールドエディットを持っているときだけ）
+  if (e.code === 'KeyH') {
+    if (SW_ORDER.includes(HOTBAR[selIdx])) cycleWE();
+    else toast('ワールドエディットを持っているときに使えます');
+  }
 });
 
 // ============================================================
