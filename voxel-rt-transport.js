@@ -105,8 +105,32 @@ function onMsg(st, m) {
     return;
   }
   if (m.t === 'snapshot') {
-    if (st.onSnap) { try { st.onSnap(m.entries || [], !!m.end); } catch (e) { console.error(e); } }
+    if (st.onSnap) { try { st.onSnap(m.entries || [], !!m.end, !!m.limited); } catch (e) { console.error(e); } }
+    return;
   }
+  if (m.t === 'notice') { showLimitBanner(m.text); return; }
+}
+
+// 読み取り上限のお知らせを、画面の上に出す（短い時間だけ。何度も出さないように間をあける）
+let limitBannerAt = 0;
+function showLimitBanner(text) {
+  try {
+    const now = Date.now();
+    if (now - limitBannerAt < 60000) return;
+    limitBannerAt = now;
+    let el = document.getElementById('voxelLimitBanner');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'voxelLimitBanner';
+      el.setAttribute('role', 'status');
+      el.style.cssText = 'position:fixed;left:50%;top:env(safe-area-inset-top,0px);transform:translateX(-50%);margin-top:8px;max-width:92vw;z-index:10000;background:rgba(40,30,0,.92);color:#ffe9a8;font:13px/1.5 sans-serif;padding:8px 14px;border-radius:8px;pointer-events:none;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.4)';
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.style.display = 'block';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = 'none'; }, 12000);
+  } catch (e) {}
 }
 function connFor(st, slot, incoming) {
   let c = st.conns.get(slot);

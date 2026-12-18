@@ -32,7 +32,7 @@ function attach(rm, tp) {
   }
 
   // サーバーからの内容を、部屋に取り込む（新しい方だけ）
-  tp.onSnapshot((entries, end) => {
+  tp.onSnapshot((entries, end, limited) => {
     if (stopped) return;
     for (const [k, e] of entries) {
       if (!e || typeof e.ts !== 'number') continue;
@@ -41,6 +41,9 @@ function attach(rm, tp) {
         try { rm.dispatch(k, e.del ? undefined : e.v, { del: !!e.del, peer: e.peer, stored: true }); } catch (err) { console.error(err); }
       }
     }
+    // 読み取り上限のとき：保存の内容が届かないので、今持っている内容を全部送り直すと、
+    // 古い内容で新しい内容を上書きしてしまう。だから、ここから後の変更だけを送る
+    if (limited) for (const [k, e] of rm.kv) sent.set(k, { ts: e.ts, peer: e.peer });
     if (end) pushChanged();                              // 最後に、こちらだけにあるものを送る
   });
 
