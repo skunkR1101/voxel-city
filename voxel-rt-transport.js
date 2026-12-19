@@ -167,9 +167,12 @@ function onDrop(st) {
   if (!st.closed) scheduleReconnect(st);
 }
 // つなぎ直す。席がまだ使用中（古い接続が中継から消えていない）なら、消えるまで何度でも取り直す
-function scheduleReconnect(st, tries) {
+function scheduleReconnect(st, tries, errored) {
   const n = tries || 0;
-  const wait = Math.min(RECONNECT_MS + n * 1000, 8000);
+  // 入れなかったとき（上限・通信エラー）は、間隔を少しずつ延ばす（何度も接続して上限を使い切らないように）
+  const wait = errored
+    ? Math.min(RECONNECT_MS * Math.pow(2, Math.min(n, 4)), 48000)
+    : Math.min(RECONNECT_MS + n * 1000, 8000);
   setTimeout(() => {
     if (st.closed || st.ws) return;
     openSocket(st, st.slot, st.room).then(ws => {
@@ -184,7 +187,7 @@ function scheduleReconnect(st, tries) {
       st.lastSeen = Date.now();
       tlog('中継に戻りました');
       for (const f of st.readyFns) { try { f(); } catch (e) { console.error(e); } }
-    }).catch(() => scheduleReconnect(st, n + 1));
+    }).catch(() => scheduleReconnect(st, n + 1, true));
   }, wait);
 }
 
