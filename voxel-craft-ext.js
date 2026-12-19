@@ -5655,3 +5655,99 @@ function hookFullscreen() {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();
+
+// ============================================================
+// 段階1（2026-12-20）：インベントリの消去・右クリック長押しのなぞり設置・標準ブロックの破壊音と設置音
+// 通信は増やしていません（設置は今までと同じ1個ごとの送信。速さだけ上がります）
+// ============================================================
+(function () {
+'use strict';
+
+// ---- 1. インベントリ：選んだアイテムを Q で空欄にする／左の一覧へ移すと消去する ----
+function eraseHeld() {
+  const from = bagFrom;
+  // 元の欄を空ける（押し出されて持っているものは、もう欄にないので何もしない）
+  if (from && !from.ej) { if (from.h) HOTBAR[from.i] = 0; else bag[from.i] = 0; }
+  bagPick = null; bagFrom = null; bagLastKey = '';
+  if (from && from.h) refreshHotbarVisuals();
+  saveBag();
+  renderBag();
+  toast('アイテムを消去しました');
+}
+// Q：バックパックを開いている間は、持っているアイテムを消去（画面の視点切り替えには使わない）
+window.addEventListener('keydown', e => {
+  if (e.code !== 'KeyQ' || panelOpen !== 'extBag') return;
+  e.stopImmediatePropagation();
+  e.preventDefault();
+  if (bagPick !== null) eraseHeld();
+}, true);
+// 左の一覧へ、持っているアイテムを移したときは消去（一覧から新しく選ぶ動きは今まで通り）
+document.addEventListener('click', e => {
+  if (panelOpen !== 'extBag' || bagFrom === null) return;
+  if (!e.target.closest || !e.target.closest('#extBag .bag-item')) return;
+  e.stopImmediatePropagation();
+  e.stopPropagation();
+  eraseHeld();
+}, true);
+
+// ---- 2. 右クリック長押しのなぞり設置：向きを動かすと、狙った場所にすぐ置く ----
+let lastDragPlace = 0;
+document.addEventListener('mousemove', e => {
+  if (touchDevice()) return;
+  if (!acts.place || !(e.buttons & 2) || document.pointerLockElement !== canvas) return;
+  const now = performance.now();
+  if (now - lastDragPlace < 80) return;               // 1秒に約12個までの速さ（送信の量を抑える）
+  lastDragPlace = now;
+  // 視点の更新（同じ動きの中の処理）が終わってから、狙いの場所に置く
+  setTimeout(() => {
+    if (!acts.place || actsBlocked()) return;
+    doPlace();
+  }, 0);
+});
+
+// ---- 3. 標準ブロックの破壊音・設置音：重みのある音（低い響き＋材質のざらつき＋硬さの立ち上がり） ----
+// ※ 実際の録音ではなく、音の要素（低い響き・ざらつき・カツッという立ち上がり・細かい破片音）を組み合わせて作っています。
+// ※ 好みに合わせて、後で数値を調整できるように、ここにまとめています。
+function noiseAt(delay, o) {
+  if (!audio || settings.vol <= 0) return;
+  const { freq = 1000, q = 1, dur = 0.1, vol = 0.3, type = 'bandpass', attack = 0.002 } = o;
+  const ctx = audio.ctx, t = ctx.currentTime + delay;
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noise;
+  const f = ctx.createBiquadFilter();
+  f.type = type; f.frequency.value = freq; f.Q.value = q;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f); f.connect(g); g.connect(audio.master);
+  src.start(t, Math.random() * 1.5);
+  src.stop(t + dur + 0.05);
+}
+const BREAK_TUNE = { body: 0.6, grit: 1.0, click: 0.35, debris: 0.14, ring: 0.12 };
+const PLACE_TUNE = { body: 0.38, grit: 0.28 };
+window.playBreak = (function (prev) {
+  return function (bt) {
+    if (bt >= CUSTOM_BASE) return prev(bt);
+    const s = SURF[bt] || SURF_DEF;
+    const j = 0.95 + Math.random() * 0.1;                                // 毎回少しだけ音程を変える
+    playTone({ f0: 120 * j, f1: 45 * j, dur: 0.22, vol: BREAK_TUNE.body });   // 低い「ドン」
+    noiseAt(0, { freq: s.f, q: s.q, dur: s.dur * 1.6, vol: s.vol * BREAK_TUNE.grit, attack: 0.001 }); // 材質のざらつき
+    noiseAt(0, { freq: Math.min(7000, s.f * 3), q: 1.5, dur: 0.03, vol: BREAK_TUNE.click, attack: 0.0005 }); // 「カツッ」
+    if (s.tone) playTone({ f0: s.tone * j, f1: s.tone * 0.7, dur: 0.22, vol: BREAK_TUNE.ring });     // 硬い材質の余韻
+    for (let i = 0; i < 3; i++) {                                         // 破片が落ちる細かい音（少し遅れて）
+      noiseAt(0.05 + i * 0.045 + Math.random() * 0.02, { freq: 2500 + Math.random() * 2500, q: 3, dur: 0.04, vol: BREAK_TUNE.debris, attack: 0.001 });
+    }
+  };
+})(window.playBreak);
+window.playPlace = (function (prev) {
+  return function (bt) {
+    if (bt >= CUSTOM_BASE) return prev(bt);
+    const s = SURF[bt] || SURF_DEF;
+    const j = 0.95 + Math.random() * 0.1;
+    playTone({ f0: 150 * j, f1: 80 * j, dur: 0.12, vol: PLACE_TUNE.body });   // 低い「トン」
+    noiseAt(0, { freq: s.f * 0.7, q: 1, dur: 0.06, vol: s.vol * PLACE_TUNE.grit, attack: 0.002 });
+  };
+})(window.playPlace);
+
+})();

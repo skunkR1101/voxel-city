@@ -539,5 +539,11 @@ function startUp() {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startUp);
 else startUp();
 
-window.VoxelRTUnify = { skipBlk, busy, press, check: () => check(rm), pending: () => pressing, autoSyncOn, setAutoSync, onNeedUni };
+// 時刻だけで「統一より前か」を見る（区画のまとめの中の、場所ごとの時刻に使う）
+function skipTs(ts) {
+  if (!rm || typeof ts !== 'number') return false;
+  const a = adoptedFor(rm.roomId);
+  return !!a && typeof a.ts === 'number' && ts < a.ts;
+}
+window.VoxelRTUnify = { skipBlk, skipTs, busy, press, check: () => check(rm), pending: () => pressing, autoSyncOn, setAutoSync, onNeedUni };
 })();

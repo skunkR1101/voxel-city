@@ -49,7 +49,7 @@ class Room {
     this.clock = 0;
     this.handlers = new Map();        // 接頭語 -> fn(key, value, meta)
     this.listeners = new Set();       // fn(event, data)
-    this.haveSnap = false;            // 最初は持っていない。誰ともつながらなかった人だけが、最初の持ち主になる
+    this.haveSnap = !!opts.creator;   // 部屋を作った人は、最初から全体を持っている
     this.askFrom = null;
     this.snapIn = null;
     this.timers = [];
@@ -69,22 +69,17 @@ class Room {
 
   // ---------- 部屋に入る ----------
   async join() {
-    let lastErr = '';
     for (let k = 0; k < SLOTS; k++) {
       let ok = false;
-      try { ok = await this.transport.claimSlot(k, this.roomId); }
-      catch (e) { lastErr = (e && e.message) || 'error'; break; }      // 仲介サービスに届かない：席の数だけ繰り返さない
+      try { ok = await this.transport.claimSlot(k, this.roomId); } catch (e) { ok = false; }
       if (ok) { this.slot = k; this.peerId = this.roomId + '-' + k; break; }
     }
-    if (!this.peerId) throw new Error(lastErr ? '仲介サービスに接続できません（' + lastErr + '）' : '部屋がいっぱいです（8人まで）');
-
+    if (!this.peerId) throw new Error('部屋がいっぱいです（8人まで）');
     this.active = true;
     this.transport.onConnection(conn => { if (this.active) this.attach(conn); });
     this.timers.push(setInterval(() => this.connectAll(), 3000));
     this.timers.push(setInterval(() => this.askLinks(), 2000));
     this.timers.push(setInterval(() => this.sendSums(), SUM_MS));
-    // 数秒たっても誰ともつながらなければ、一人の部屋。ここで手元の状態が、そのまま最初の持ち主になる
-    this.timers.push(setTimeout(() => { if (this.active && !this.haveSnap && this.linkCount() === 0) this.haveSnap = true; }, 4000));
     this.connectAll();
     this.emit('joined', { slot: this.slot });
     return { slot: this.slot };
@@ -220,7 +215,7 @@ class Room {
       this.seeTs(op.ts);
       const e = op.del ? { ts: op.ts, peer: String(op.peer || ''), del: true } : { v: op.v, ts: op.ts, peer: String(op.peer || ''), del: false };
       if (this.applyEntry(op.key, e)) {
-        this.dispatch(op.key, e.del ? undefined : e.v, { del: !!e.del, peer: e.peer, stored: true });
+        this.dispatch(op.key, e.del ? undefined : e.v, { del: !!e.del, peer: e.peer, stored: true, ts: e.ts });
       }
       fwd.push(op);
     }
@@ -235,7 +230,7 @@ class Room {
       if (this.seen.has(id)) continue;
       this.remember(id);
       this.seeTs(op.ts);
-      this.dispatch(op.key, op.v, { del: false, peer: op.peer, stored: false });
+      this.dispatch(op.key, op.v, { del: false, peer: op.peer, stored: false, ts: op.ts });
       fwd.push(op);
     }
     if (fwd.length) this.broadcastEph(fwd, from.id);
@@ -298,7 +293,7 @@ class Room {
     for (const [key, e] of list) {
       if (!e || typeof key !== 'string') continue;
       this.seeTs(e.ts);
-      if (this.applyEntry(key, e)) this.dispatch(key, e.del ? undefined : e.v, { del: !!e.del, peer: e.peer, stored: true, snap: true });
+      if (this.applyEntry(key, e)) this.dispatch(key, e.del ? undefined : e.v, { del: !!e.del, peer: e.peer, stored: true, snap: true, ts: e.ts });
     }
     this.haveSnap = true;
     this.askFrom = null;
@@ -327,8 +322,8 @@ class Room {
 
 const api = {
   Room, proofOf, fnv, entryHash, SLOTS, PIECE,
-  create: (opts) => new Room(opts),          // 部屋を作る／入る は同じ。誰もいなければ自動で最初の持ち主になる
-  join: (opts) => new Room(opts)
+  create: (opts) => new Room(Object.assign({}, opts, { creator: true })),
+  join: (opts) => new Room(Object.assign({}, opts, { creator: false }))
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.VoxelRT = api;

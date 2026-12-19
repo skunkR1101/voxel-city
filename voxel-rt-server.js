@@ -8,7 +8,8 @@
 'use strict';
 
 const SYNC_MS = 2000;
-const BATCH = 20;   // 1通のメッセージを小さく保つ（中継の上限 1MiB より十分小さく）
+const BATCH = 20;
+const MAX_BYTES = 300 * 1024;   // 1通の大きさの目安（中継の受け取りの上限 1MiB より十分小さく）
 
 // rm：VoxelRT の部屋。tp：VoxelRTTransport の通信（中継版）
 function attach(rm, tp) {
@@ -25,9 +26,15 @@ function attach(rm, tp) {
       if (sameAs(sent.get(k), e)) continue;
       list.push([k, e]);
     }
-    for (let i = 0; i < list.length; i += BATCH) {
-      if (!tp.storePut(list.slice(i, i + BATCH))) return;   // 送れなければ、次の回に
+    // 1通の大きさを抑える（区画のまとめは1件が大きいことがあるため、件数と大きさの両方で区切る）
+    let batch = [], size = 0;
+    const flush = () => { if (batch.length && !tp.storePut(batch)) return false; batch = []; size = 0; return true; };
+    for (const it of list) {
+      const n = JSON.stringify(it).length + 1;
+      if (batch.length && (batch.length >= BATCH || size + n > MAX_BYTES)) { if (!flush()) return; }   // 送れなければ、次の回に
+      batch.push(it); size += n;
     }
+    flush();
     for (const [k, e] of list) sent.set(k, { ts: e.ts, peer: e.peer });
   }
 
