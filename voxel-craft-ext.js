@@ -5506,6 +5506,351 @@ window.VoxelExt = {
   wandRange: () => { if (wand.stage !== 2) return null; const b = selBounds(); return b ? { min: b.min.slice(), max: b.max.slice() } : null; }
 };
 
+
+// ===== 段階1（2026-12-20）：インベントリ・なぞり設置・効果音（この中で動く必要があるため、ここに置く）=====
+// ---- 1. インベントリ：選んだアイテムを Q で空欄にする／左の一覧へ移すと消去する ----
+function eraseHeld() {
+  const from = bagFrom;
+  // 元の欄を空ける（押し出されて持っているものは、もう欄にないので何もしない）
+  if (from && !from.ej) { if (from.h) HOTBAR[from.i] = 0; else bag[from.i] = 0; }
+  bagPick = null; bagFrom = null; bagLastKey = '';
+  if (from && from.h) refreshHotbarVisuals();
+  saveBag();
+  renderBag();
+  toast('アイテムを消去しました');
+}
+// Q：バックパックを開いている間は、持っているアイテムを消去（画面の視点切り替えには使わない）
+window.addEventListener('keydown', e => {
+  if (e.code !== 'KeyQ' || panelOpen !== 'extBag') return;
+  e.stopImmediatePropagation();
+  e.preventDefault();
+  if (bagPick !== null) eraseHeld();
+}, true);
+// 左の一覧へ、持っているアイテムを移したときは消去（一覧から新しく選ぶ動きは今まで通り）
+document.addEventListener('click', e => {
+  if (panelOpen !== 'extBag' || bagFrom === null) return;
+  if (!e.target.closest || !e.target.closest('#extBag .bag-item')) return;
+  e.stopImmediatePropagation();
+  e.stopPropagation();
+  eraseHeld();
+}, true);
+
+// ---- 2. 右クリック長押しのなぞり設置：向きを動かすと、狙った場所にすぐ置く ----
+let lastDragPlace = 0;
+document.addEventListener('mousemove', e => {
+  if (touchDevice()) return;
+  if (!acts.place || !(e.buttons & 2) || document.pointerLockElement !== canvas) return;
+  const now = performance.now();
+  if (now - lastDragPlace < 80) return;               // 1秒に約12個までの速さ（送信の量を抑える）
+  lastDragPlace = now;
+  // 視点の更新（同じ動きの中の処理）が終わってから、狙いの場所に置く
+  setTimeout(() => {
+    if (!acts.place || actsBlocked()) return;
+    doPlace();
+  }, 0);
+});
+
+// ---- 3. 標準ブロックの破壊音・設置音：重みのある音（低い響き＋材質のざらつき＋硬さの立ち上がり） ----
+// ※ 実際の録音ではなく、音の要素（低い響き・ざらつき・カツッという立ち上がり・細かい破片音）を組み合わせて作っています。
+// ※ 好みに合わせて、後で数値を調整できるように、ここにまとめています。
+function noiseAt(delay, o) {
+  if (!audio || settings.vol <= 0) return;
+  const { freq = 1000, q = 1, dur = 0.1, vol = 0.3, type = 'bandpass', attack = 0.002 } = o;
+  const ctx = audio.ctx, t = ctx.currentTime + delay;
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noise;
+  const f = ctx.createBiquadFilter();
+  f.type = type; f.frequency.value = freq; f.Q.value = q;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f); f.connect(g); g.connect(audio.master);
+  src.start(t, Math.random() * 1.5);
+  src.stop(t + dur + 0.05);
+}
+const BREAK_TUNE = { body: 0.6, grit: 1.0, click: 0.35, debris: 0.14, ring: 0.12 };
+const PLACE_TUNE = { body: 0.38, grit: 0.28 };
+window.playBreak = (function (prev) {
+  return function (bt) {
+    if (bt >= CUSTOM_BASE) return prev(bt);
+    const s = SURF[bt] || SURF_DEF;
+    const j = 0.95 + Math.random() * 0.1;                                // 毎回少しだけ音程を変える
+    playTone({ f0: 120 * j, f1: 45 * j, dur: 0.22, vol: BREAK_TUNE.body });   // 低い「ドン」
+    noiseAt(0, { freq: s.f, q: s.q, dur: s.dur * 1.6, vol: s.vol * BREAK_TUNE.grit, attack: 0.001 }); // 材質のざらつき
+    noiseAt(0, { freq: Math.min(7000, s.f * 3), q: 1.5, dur: 0.03, vol: BREAK_TUNE.click, attack: 0.0005 }); // 「カツッ」
+    if (s.tone) playTone({ f0: s.tone * j, f1: s.tone * 0.7, dur: 0.22, vol: BREAK_TUNE.ring });     // 硬い材質の余韻
+    for (let i = 0; i < 3; i++) {                                         // 破片が落ちる細かい音（少し遅れて）
+      noiseAt(0.05 + i * 0.045 + Math.random() * 0.02, { freq: 2500 + Math.random() * 2500, q: 3, dur: 0.04, vol: BREAK_TUNE.debris, attack: 0.001 });
+    }
+  };
+})(window.playBreak);
+window.playPlace = (function (prev) {
+  return function (bt) {
+    if (bt >= CUSTOM_BASE) return prev(bt);
+    const s = SURF[bt] || SURF_DEF;
+    const j = 0.95 + Math.random() * 0.1;
+    playTone({ f0: 150 * j, f1: 80 * j, dur: 0.12, vol: PLACE_TUNE.body });   // 低い「トン」
+    noiseAt(0, { freq: s.f * 0.7, q: 1, dur: 0.06, vol: s.vol * PLACE_TUNE.grit, attack: 0.002 });
+  };
+})(window.playPlace);
+
+
+// ===== 段階2（2026-12-20）：草・葉・草花の質感、右下の手・持ち物、破壊の破片（端末の中だけで動く。通信は増えない）=====
+// ---- 4. 草・葉・草花の質感（ドットを細かく・むらを付ける）と、緑の明るさを全体的に少し落ち着かせる ----
+const GREEN_DIM = 0.86;
+function rgbOut(r, g, b) { return [clamp(Math.round(r), 0, 255), clamp(Math.round(g), 0, 255), clamp(Math.round(b), 0, 255)]; }
+let origTileColorFn = null;   // 読み込み後に、もとの関数を覚える
+function tileColorV2(tile, x, y) {
+  const r1 = hash2(x, y, tile * 7 + 21);
+  const r2 = hash2(x + 7, y + 13, tile * 5 + 23);
+  const big = hash2(x >> 1, y >> 1, tile * 3 + 29);          // 2ドットごとの大きなむら
+  if (tile === 0) {                                          // 草ブロックの上
+    let k = 0.8 + 0.24 * r1 + 0.12 * (big - 0.5);
+    if (r2 > 0.93) k *= 1.12;                                // 明るい葉先
+    else if (r2 < 0.07) k *= 0.78;                           // 影
+    const streak = (x % 3 === 1) ? 0.95 : 1.0;               // 縦の草の筋
+    return rgbOut(98 * k * GREEN_DIM * streak, 142 * k * GREEN_DIM * streak, 64 * k * GREEN_DIM);
+  }
+  if (tile === 1) {                                          // 草ブロックの横（上の方だけ草、下は土）
+    const fringe = 3 + (hash2(x, 0, 80) > 0.5 ? 1 : 0) + (r2 > 0.8 ? 1 : 0) - (r2 < 0.15 ? 1 : 0);
+    if (y < fringe) {
+      const k = 0.8 + 0.24 * r1;
+      return rgbOut(98 * k * GREEN_DIM, 142 * k * GREEN_DIM, 64 * k * GREEN_DIM);
+    }
+    const k = 0.82 + 0.22 * r1 + 0.08 * (big - 0.5);
+    return rgbOut(132 * k, 94 * k, 62 * k);
+  }
+  if (tile === 7) {                                          // 葉
+    let k = 0.78 + 0.4 * r1 + 0.1 * (big - 0.5);
+    if (r2 > 0.86) k *= 0.5;                                 // 葉の影の穴
+    else if (r2 < 0.05) k *= 1.2;                            // 明るい葉
+    return rgbOut(64 * k * GREEN_DIM, 112 * k * GREEN_DIM, 54 * k * GREEN_DIM);
+  }
+  return origTileColorFn ? origTileColorFn(tile, x, y) : [128, 128, 128];
+}
+// 草・花のテクスチャ（透明背景）。0:背の高い草 1:短い草 2:赤い花 3:黄色い花 4:青い花
+function makePlantCanvasV2() {
+  const S = 64, N = 5;
+  const cv = document.createElement('canvas');
+  cv.width = S * N; cv.height = S;
+  const g = cv.getContext('2d');
+  for (let i = 0; i < N; i++) {
+    const ox = i * S;
+    if (i <= 1) {
+      const blades = i === 0 ? 40 : 26, hmax = i === 0 ? 60 : 32;
+      for (let b = 0; b < blades; b++) {
+        const x0 = ox + 6 + Math.random() * 52;
+        const h = hmax * (0.55 + Math.random() * 0.45);
+        const lean = (Math.random() - 0.5) * 16;
+        const sh = 78 + Math.floor(Math.random() * 50);       // 以前より少し落ち着いた緑
+        const grad = g.createLinearGradient(0, S, 0, S - h);
+        grad.addColorStop(0, `rgb(${Math.floor(sh * 0.42)},${Math.floor(sh * 0.7)},${Math.floor(sh * 0.24)})`);   // 根元は暗い
+        grad.addColorStop(1, `rgb(${Math.floor(sh * 0.72)},${Math.floor(sh * 1.08)},${Math.floor(sh * 0.36)})`);  // 先は明るい
+        g.strokeStyle = grad;
+        g.lineWidth = 1.2 + Math.random() * 1.2;
+        g.beginPath();
+        g.moveTo(x0, S);
+        g.quadraticCurveTo(x0 + lean * 0.2, S - h * 0.6, x0 + lean, S - h);
+        g.stroke();
+      }
+    } else {
+      const cx = ox + 32, cy = 20;
+      const petal = ['#d8362e', '#f2d33a', '#4a7fe0'][i - 2];
+      g.strokeStyle = 'rgb(66,118,46)';
+      g.lineWidth = 2.2;
+      g.beginPath(); g.moveTo(cx, S); g.lineTo(cx, cy + 4); g.stroke();
+      g.fillStyle = 'rgb(74,128,54)';                          // 葉（二枚）
+      g.beginPath(); g.ellipse(cx - 7, S - 16, 7, 2.6, -0.5, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.ellipse(cx + 7, S - 24, 6, 2.2, 0.5, 0, Math.PI * 2); g.fill();
+      for (let p = 0; p < 6; p++) {                            // 花びら（縁を少し暗く）
+        const a = p / 6 * Math.PI * 2;
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * 6, cy + Math.sin(a) * 5, 4.6, 0, Math.PI * 2);
+        g.fillStyle = petal; g.fill();
+        g.strokeStyle = 'rgba(0,0,0,0.22)'; g.lineWidth = 0.8; g.stroke();
+      }
+      g.fillStyle = '#f7e27a';
+      g.beginPath(); g.arc(cx, cy, 3, 0, Math.PI * 2); g.fill();
+    }
+  }
+  return cv;
+}
+// 画面の読み込み後に、草・葉・草花の絵を差し替える（atlasTex などが用意できてから）
+function applyTextureV2() {
+  try {
+    if (typeof atlasTex === 'undefined' || typeof plantTex === 'undefined' || typeof makeAtlasCanvas !== 'function') return false;
+    origTileColorFn = window.tileColor;
+    window.tileColor = (t, x, y) => tileColorV2(t, x, y);   // makeAtlasCanvas は tileColor を名前で呼ぶので、これで切り替わる
+    atlasTex.image = makeAtlasCanvas(); atlasTex.needsUpdate = true;
+    plantTex.image = makePlantCanvasV2(); plantTex.needsUpdate = true;
+    return true;
+  } catch (e) { console.error(e); return true; }
+}
+
+// ---- 5. 右下の手・手に持ったもの（一人称のときだけ）・破壊の破片（手で壊したときだけ） ----
+let handRoot = null, handCam = null, handScene = null, handPivot = null, heldGroup = null, heldId = -1, swingT = 1e9;
+let debMesh = null, debCursor = 0;
+const DEB_MAX = 96;
+const debs = [];
+let lastFrameT = performance.now();
+function buildHand() {
+  handScene = new THREE.Scene();
+  handCam = new THREE.PerspectiveCamera(50, 1, 0.01, 10);
+  handScene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 1.0));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.6);
+  dl.position.set(1, 2, 1.5);
+  handScene.add(dl);
+  handRoot = new THREE.Group();
+  handRoot.position.set(0.36, -0.34, -0.62);
+  handRoot.rotation.set(0.15, -0.35, 0);
+  handScene.add(handRoot);
+  handPivot = new THREE.Group();
+  handRoot.add(handPivot);
+  const skin = new THREE.MeshLambertMaterial({ color: 0xf1c27d });
+  const sleeve = new THREE.MeshLambertMaterial({ color: 0x4a90d9 });
+  const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.36), skin);
+  forearm.position.set(0, 0, 0.16);
+  const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.135, 0.14), sleeve);
+  cuff.position.set(0, 0, 0.42);
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.1, 0.1), skin);
+  palm.position.set(0, 0.01, -0.03);
+  handPivot.add(forearm, cuff, palm);
+  heldGroup = new THREE.Group();
+  heldGroup.position.set(0, 0.03, -0.12);
+  handPivot.add(heldGroup);
+}
+function buildHeld(id) {
+  while (heldGroup.children.length) heldGroup.remove(heldGroup.children[0]);
+  if (!id) return;
+  let color = 0x888888, size = 0.16;
+  if (isTool(id)) { color = 0x6a7b8c; size = 0.12; }
+  else if (BLOCK_INFO[id] && BLOCK_INFO[id].color) color = new THREE.Color(BLOCK_INFO[id].color).getHex();
+  const m = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), new THREE.MeshLambertMaterial({ color }));
+  m.rotation.set(0.3, 0.6, 0);
+  heldGroup.add(m);
+}
+function swingHand() { swingT = 0; }
+function colorOfBlock(id) {
+  return (BLOCK_INFO[id] && BLOCK_INFO[id].color) ? new THREE.Color(BLOCK_INFO[id].color).getHex() : 0x8a8a8a;
+}
+function buildDebris() {
+  _dm = new THREE.Matrix4(); _dp = new THREE.Vector3(); _dq = new THREE.Quaternion(); _ds = new THREE.Vector3(); _dc = new THREE.Color();
+  debMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshLambertMaterial({ color: 0xffffff }), DEB_MAX);
+  debMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  debMesh.frustumCulled = false;
+  for (let i = 0; i < DEB_MAX; i++) {
+    debs.push({ on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, t: 0, ttl: 0.6 });
+    debMesh.setColorAt(i, new THREE.Color(0xffffff));
+  }
+  scene.add(debMesh);
+}
+let _dm = null, _dp = null, _dq = null, _ds = null, _dc = null;   // 読み込み後に作る（THREE が必要なため）
+// 破片を出す（数に上限があり、古いものから入れ替える。動きは端末の中だけ）
+function spawnDebris(x, y, z, colorHex, n) {
+  if (!debMesh) return;
+  _dc.set(colorHex);
+  for (let k = 0; k < n; k++) {
+    const idx = debCursor; debCursor = (debCursor + 1) % DEB_MAX;
+    const d = debs[idx];
+    d.on = true; d.t = 0; d.ttl = 0.5 + Math.random() * 0.35;
+    d.x = x + (Math.random() - 0.5) * 0.7; d.y = y + (Math.random() - 0.5) * 0.7; d.z = z + (Math.random() - 0.5) * 0.7;
+    d.vx = (Math.random() - 0.5) * 3.2; d.vy = 1.5 + Math.random() * 3; d.vz = (Math.random() - 0.5) * 3.2;
+    debMesh.setColorAt(idx, _dc);
+  }
+  debMesh.instanceColor.needsUpdate = true;
+}
+function updateDebris(dt) {
+  if (!debMesh) return;
+  for (let i = 0; i < DEB_MAX; i++) {
+    const d = debs[i];
+    if (d.on) {
+      d.t += dt;
+      if (d.t >= d.ttl) d.on = false;
+      else {
+        d.vy -= 16 * dt;
+        const nx = d.x + d.vx * dt, ny = d.y + d.vy * dt, nz = d.z + d.vz * dt;
+        if (getBlock(Math.floor(nx), Math.floor(ny), Math.floor(nz)) === AIR) { d.x = nx; d.y = ny; d.z = nz; }
+        else { d.vx = 0; d.vz = 0; d.vy = 0; }             // ブロックに当たったら、そこで止まる
+      }
+    }
+    if (d.on) {
+      const s = 0.6 + 0.4 * (1 - d.t / d.ttl);
+      _ds.set(s, s, s);
+      _dp.set(d.x, d.y, d.z);
+    } else {
+      _ds.set(0, 0, 0);
+      _dp.set(0, -999, 0);
+    }
+    _dm.compose(_dp, _dq, _ds);
+    debMesh.setMatrixAt(i, _dm);
+  }
+  debMesh.instanceMatrix.needsUpdate = true;
+}
+// 手で壊した・置いたときだけ、腕を振る（一斉置き換えなどは対象外）
+const prevDoBreak = window.doBreak;
+window.doBreak = function () {
+  const h = raycastBlock(7);
+  const r = prevDoBreak.apply(this, arguments);
+  if (h && h.b !== AIR && getBlock(h.x, h.y, h.z) === AIR) {
+    swingHand();
+    spawnDebris(h.x + 0.5, h.y + 0.5, h.z + 0.5, colorOfBlock(h.b), 10);
+  }
+  return r;
+};
+const prevDoPlace = window.doPlace;
+window.doPlace = function () {
+  const h = raycastBlock(7);
+  const tx = h ? h.x + h.nx : 0, ty = h ? h.y + h.ny : 0, tz = h ? h.z + h.nz : 0;
+  const before = h ? getBlock(tx, ty, tz) : null;
+  const r = prevDoPlace.apply(this, arguments);
+  if (h && before !== getBlock(tx, ty, tz)) swingHand();
+  return r;
+};
+
+// 描画のたびに、手と破片を重ねる（手は一人称のときだけ、画面の右下）
+function patchRender() {
+const origRender = renderer.render.bind(renderer);
+renderer.render = function (s, c) {
+  origRender(s, c);
+  if (s !== scene || !handRoot) return;
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameT) / 1000);
+  lastFrameT = now;
+  const cur = HOTBAR[selIdx] || 0;
+  if (cur !== heldId) { heldId = cur; buildHeld(cur); }
+  swingT += dt;
+  const sw = Math.min(1, swingT / 0.22);
+  handPivot.rotation.x = -Math.sin(sw * Math.PI) * 0.9;
+  handPivot.rotation.z = -Math.sin(sw * Math.PI) * 0.2;
+  handRoot.position.y = -0.34 + Math.sin(now / 700) * 0.006;
+  updateDebris(dt);
+  handRoot.visible = viewMode === 0;
+  if (!handRoot.visible) return;
+  if (handCam.aspect !== camera.aspect) { handCam.aspect = camera.aspect; handCam.updateProjectionMatrix(); }
+  const ac = renderer.autoClear;
+  renderer.autoClear = false;
+  renderer.clearDepth();
+  origRender(handScene, handCam);
+  renderer.autoClear = ac;
+};
+}
+
+// 読み込みが終わってから、手・破片・草の絵を用意する
+(function setupStage2(n) {
+  let ok = false;
+  try {
+    if (typeof scene !== 'undefined' && typeof renderer !== 'undefined' && typeof THREE !== 'undefined' && typeof getBlock === 'function') {
+      applyTextureV2();
+      buildHand();
+      buildDebris();
+      patchRender();
+      ok = true;
+    }
+  } catch (e) { console.error(e); ok = true; }
+  if (!ok && n < 100) setTimeout(() => setupStage2(n + 1), 100);
+})(0);
+
 })();
 
 // ---------- ブラウザのフル画面表示（設定から切り替え） ----------
@@ -5654,100 +5999,4 @@ function hookFullscreen() {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
-})();
-
-// ============================================================
-// 段階1（2026-12-20）：インベントリの消去・右クリック長押しのなぞり設置・標準ブロックの破壊音と設置音
-// 通信は増やしていません（設置は今までと同じ1個ごとの送信。速さだけ上がります）
-// ============================================================
-(function () {
-'use strict';
-
-// ---- 1. インベントリ：選んだアイテムを Q で空欄にする／左の一覧へ移すと消去する ----
-function eraseHeld() {
-  const from = bagFrom;
-  // 元の欄を空ける（押し出されて持っているものは、もう欄にないので何もしない）
-  if (from && !from.ej) { if (from.h) HOTBAR[from.i] = 0; else bag[from.i] = 0; }
-  bagPick = null; bagFrom = null; bagLastKey = '';
-  if (from && from.h) refreshHotbarVisuals();
-  saveBag();
-  renderBag();
-  toast('アイテムを消去しました');
-}
-// Q：バックパックを開いている間は、持っているアイテムを消去（画面の視点切り替えには使わない）
-window.addEventListener('keydown', e => {
-  if (e.code !== 'KeyQ' || panelOpen !== 'extBag') return;
-  e.stopImmediatePropagation();
-  e.preventDefault();
-  if (bagPick !== null) eraseHeld();
-}, true);
-// 左の一覧へ、持っているアイテムを移したときは消去（一覧から新しく選ぶ動きは今まで通り）
-document.addEventListener('click', e => {
-  if (panelOpen !== 'extBag' || bagFrom === null) return;
-  if (!e.target.closest || !e.target.closest('#extBag .bag-item')) return;
-  e.stopImmediatePropagation();
-  e.stopPropagation();
-  eraseHeld();
-}, true);
-
-// ---- 2. 右クリック長押しのなぞり設置：向きを動かすと、狙った場所にすぐ置く ----
-let lastDragPlace = 0;
-document.addEventListener('mousemove', e => {
-  if (touchDevice()) return;
-  if (!acts.place || !(e.buttons & 2) || document.pointerLockElement !== canvas) return;
-  const now = performance.now();
-  if (now - lastDragPlace < 80) return;               // 1秒に約12個までの速さ（送信の量を抑える）
-  lastDragPlace = now;
-  // 視点の更新（同じ動きの中の処理）が終わってから、狙いの場所に置く
-  setTimeout(() => {
-    if (!acts.place || actsBlocked()) return;
-    doPlace();
-  }, 0);
-});
-
-// ---- 3. 標準ブロックの破壊音・設置音：重みのある音（低い響き＋材質のざらつき＋硬さの立ち上がり） ----
-// ※ 実際の録音ではなく、音の要素（低い響き・ざらつき・カツッという立ち上がり・細かい破片音）を組み合わせて作っています。
-// ※ 好みに合わせて、後で数値を調整できるように、ここにまとめています。
-function noiseAt(delay, o) {
-  if (!audio || settings.vol <= 0) return;
-  const { freq = 1000, q = 1, dur = 0.1, vol = 0.3, type = 'bandpass', attack = 0.002 } = o;
-  const ctx = audio.ctx, t = ctx.currentTime + delay;
-  const src = ctx.createBufferSource();
-  src.buffer = audio.noise;
-  const f = ctx.createBiquadFilter();
-  f.type = type; f.frequency.value = freq; f.Q.value = q;
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(vol, t + attack);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  src.connect(f); f.connect(g); g.connect(audio.master);
-  src.start(t, Math.random() * 1.5);
-  src.stop(t + dur + 0.05);
-}
-const BREAK_TUNE = { body: 0.6, grit: 1.0, click: 0.35, debris: 0.14, ring: 0.12 };
-const PLACE_TUNE = { body: 0.38, grit: 0.28 };
-window.playBreak = (function (prev) {
-  return function (bt) {
-    if (bt >= CUSTOM_BASE) return prev(bt);
-    const s = SURF[bt] || SURF_DEF;
-    const j = 0.95 + Math.random() * 0.1;                                // 毎回少しだけ音程を変える
-    playTone({ f0: 120 * j, f1: 45 * j, dur: 0.22, vol: BREAK_TUNE.body });   // 低い「ドン」
-    noiseAt(0, { freq: s.f, q: s.q, dur: s.dur * 1.6, vol: s.vol * BREAK_TUNE.grit, attack: 0.001 }); // 材質のざらつき
-    noiseAt(0, { freq: Math.min(7000, s.f * 3), q: 1.5, dur: 0.03, vol: BREAK_TUNE.click, attack: 0.0005 }); // 「カツッ」
-    if (s.tone) playTone({ f0: s.tone * j, f1: s.tone * 0.7, dur: 0.22, vol: BREAK_TUNE.ring });     // 硬い材質の余韻
-    for (let i = 0; i < 3; i++) {                                         // 破片が落ちる細かい音（少し遅れて）
-      noiseAt(0.05 + i * 0.045 + Math.random() * 0.02, { freq: 2500 + Math.random() * 2500, q: 3, dur: 0.04, vol: BREAK_TUNE.debris, attack: 0.001 });
-    }
-  };
-})(window.playBreak);
-window.playPlace = (function (prev) {
-  return function (bt) {
-    if (bt >= CUSTOM_BASE) return prev(bt);
-    const s = SURF[bt] || SURF_DEF;
-    const j = 0.95 + Math.random() * 0.1;
-    playTone({ f0: 150 * j, f1: 80 * j, dur: 0.12, vol: PLACE_TUNE.body });   // 低い「トン」
-    noiseAt(0, { freq: s.f * 0.7, q: 1, dur: 0.06, vol: s.vol * PLACE_TUNE.grit, attack: 0.002 });
-  };
-})(window.playPlace);
-
 })();
