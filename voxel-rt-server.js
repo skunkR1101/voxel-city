@@ -13,6 +13,7 @@ const MAX_BYTES = 300 * 1024;   // 1通の大きさの目安（中継の受け�
 
 // rm：VoxelRT の部屋。tp：VoxelRTTransport の通信（中継版）
 function attach(rm, tp) {
+  if (typeof tp.setKvSource === 'function') tp.setKvSource(() => rm.kv);   // 段階2：相手への全体送りに使う
   const sent = new Map();   // key -> 最後に送った（または受け取った）時刻と送り主
   let timer = null;
   let stopped = false;

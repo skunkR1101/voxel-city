@@ -836,7 +836,9 @@ async function joinRoom(roomId, password, name) {
   saveName(myName);
   nameIn.value = myName;
   remotes.clear();
-  const tp = TR.createTransport();
+  // 段階2：非サーバー設定がオンなら、プレイヤー同士で直接つなぐ（案内役のサーバーは連絡の橋渡しだけ）
+  const useP2P = !!(window.VoxelRTP2P && window.VoxelNonServer && VoxelNonServer.nsOn && VoxelNonServer.nsOn());
+  const tp = useP2P ? VoxelRTP2P.createTransport() : TR.createTransport();
   tp.setRoomPassword(password);
   const rm = VR.create({ roomId, password, name: myName, transport: tp });
   transport = tp; room = rm;
