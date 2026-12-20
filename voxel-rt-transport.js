@@ -23,9 +23,9 @@ async function authOf(roomId, password) {
   const buf = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
-function wsUrl(auth, roomId, slot) {
+function wsUrl(auth, roomId, slot, p2p) {
   const base = RELAY_URL.replace(/^https:/i, 'wss:');
-  return base + '/?room=' + encodeURIComponent(roomId) + '&slot=' + slot + '&auth=' + auth;
+  return base + '/?room=' + encodeURIComponent(roomId) + '&slot=' + slot + (p2p ? '&p2p=1' : '&auth=' + auth);
 }
 
 // 相手1人との「つながり」。core には、PeerJS の接続と同じ形に見せる
@@ -62,7 +62,7 @@ async function openSocket(st, k, roomId) {
   if (!st.auth) st.auth = await authOf(roomId, st.pw);
   return new Promise((res, rej) => {
     let done = false;
-    const ws = new WebSocket(wsUrl(st.auth, roomId, k));
+    const ws = new WebSocket(wsUrl(st.auth, roomId, k, st.p2p));
     const timer = setTimeout(() => {
       if (done) return;
       done = true;
@@ -209,8 +209,9 @@ function heartbeat(st) {
   try { st.ws.send(JSON.stringify({ ping: 1 })); } catch (e) {}
 }
 
-function createTransport() {
+function createTransport(opts) {
   const st = {
+    p2p: !!(opts && opts.p2p),
     ws: null, room: null, slot: null,
     conns: new Map(), roster: new Set(),
     onConn: null, pending: [], closed: false,

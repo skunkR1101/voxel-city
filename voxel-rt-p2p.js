@@ -21,7 +21,7 @@ const SIG_WAIT_MS = 10000;
 function slotOf(pid) { return Number(String(pid).split('-').pop()); }
 
 function createTransport() {
-  const relay = root.VoxelRTTransport.createTransport();
+  const relay = root.VoxelRTTransport.createTransport({ p2p: true });   // 合図だけに使う（保存の記録を読まない）
   const sigs = new Map();          // 相手の pid -> 連絡用の中継の接続
   const outs = new Map();          // 相手の pid -> こちらから作ったつながり（core に渡したもの）
   const pcs = new Map();           // 相手の pid -> RTCPeerConnection（つながり本体）
