@@ -98,6 +98,8 @@ function buildPanel() {
       el('p', { class: 'warn', text: 'ホストは最後まで残ってください。ホストが抜けると、全員のつながりが切れます。回線によっては、つながらないことがあります。' }),
       el('div', { text: '部屋IDと合言葉（両方とも同じものを使います）' }),
       refs.room, refs.pw, refs.name,
+      el('h3', { text: 'この端末の通信の方法' }),
+      netRow(),
       el('h3', { text: '部屋を作る人（ホスト）' }),
       refs.hostBtn,
       el('div', {}, [refs.inviteBtn, refs.copyInvite]),
@@ -166,6 +168,22 @@ async function onJoin() {
   } catch (e) { say('部屋に入れませんでした：' + errText(e), true); }
 }
 
+// 通信の方法（既定：PeerJS＋GitHub）。変えたあとは画面を再読み込みしてください
+const NET_KEY = 'voxelcraft_net_mode_v1';
+function netRow() {
+  const sel = document.createElement('select');
+  sel.style.cssText = 'width:100%;margin:4px 0;background:#0f151d;color:#e8eef5;border:1px solid #3a4a5c;border-radius:8px;padding:8px';
+  let cur = 'peer';
+  try { cur = localStorage.getItem(NET_KEY) === 'relay' ? 'relay' : 'peer'; } catch (e) {}
+  [['peer', 'PeerJS＋GitHub（既定・安定していた頃の方式）'], ['relay', '中継サーバー（Cloudflare）']].forEach(([v, t]) => {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; if (v === cur) o.selected = true; sel.appendChild(o);
+  });
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem(NET_KEY, sel.value); } catch (e) {}
+    say('通信の方法を変えました。画面を再読み込みしてから部屋に入ってください');
+  });
+  return sel;
+}
 function open() { if (!panel) buildPanel(); panel.classList.add('show'); }
 
 function addEntry() {

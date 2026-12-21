@@ -1,301 +1,140 @@
-/* voxel-rt-transport.js  通信の差し替え口：Cloudflare の中継サーバー版（第3段階）
- *  ・中継サーバー（Durable Objects）を使う。中継の合言葉は不要
- *  ・入場は「部屋の合言葉」で確かめる。合言葉そのものは送らず、そこから作った印だけを送る
- *  ・席（0〜7）はサーバーが管理する。同じ席は1人だけ
- *  ・core が使う形（claimSlot / onConnection / connect / close、conn の peer・open・send・on・close）は、PeerJS版と同じ
+/* voxel-rt-transport.js  通信の差し替え口の、PeerJS（公開の仲介サービス）版（第2段階）
+ *  ・席の名前は「vcr2-部屋ID-席番号」。古い版（vcx1-）とは混ざらないように、接頭語を変えている
+ *  ・core には「部屋ID-席番号」だけを見せる（接頭語は、ここで付け外しする）
+ *  ・claimSlot は、取れたら true、その席が使用中なら false を返す
  *  読み込み順：voxel-rt-core.js の後
  */
 (function (root) {
 'use strict';
 
-const RELAY_URL = 'https://voxel-room.hirashi.workers.dev';   // 中継サーバーのアドレス（公開してよい情報）
+const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+const PREFIX = 'vcr2-';
+const TURN_KEY = 'voxelcraft_turn_v1';        // 既存の設定（設定画面で任意に入れる中継サーバー）
 const CLAIM_TIMEOUT_MS = 12000;
-const RECONNECT_MS = 3000;
-const HB_MS = 10000;            // 生きているか確かめる間隔（中継へ ping を送る）
-const DEAD_MS = 35000;          // この間、中継から何も届かなければ、つながりが止まったとみなして取り直す
-const MAX_TAKEN_TRIES = 60;     // 席がまだ使用中の間の取り直し回数（おおよそ数分）
 
-function tlog(m) { try { if (root.VoxelDebug) root.VoxelDebug.log('通信（中継）', m); } catch (e) {} }
-
-// 部屋の合言葉から、入場の印を作る（合言葉は送らない）
-async function authOf(roomId, password) {
-  const data = new TextEncoder().encode('vcr-auth|' + roomId + '|' + password);
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-function wsUrl(auth, roomId, slot, p2p) {
-  const base = RELAY_URL.replace(/^https:/i, 'wss:');
-  return base + '/?room=' + encodeURIComponent(roomId) + '&slot=' + slot + (p2p ? '&p2p=1' : '&auth=' + auth);
-}
-
-// 相手1人との「つながり」。core には、PeerJS の接続と同じ形に見せる
-function makeConn(st, slot, roomId) {
-  const c = {
-    peer: roomId + '-' + slot,
-    open: false,
-    get bufferedAmount() { return 0; },
-    send(m) {
-      if (!c.open || !st.ws || st.ws.readyState !== 1) throw new Error('つながっていません');
-      st.ws.send(JSON.stringify({ to: slot, data: m }));
-    },
-    on(ev, fn) {
-      (c._h[ev] || (c._h[ev] = [])).push(fn);
-      if (ev === 'data' && c._q.length) { const q = c._q.splice(0); for (const m of q) fn(m); }
-    },
-    close() {
-      c.open = false;
-      if (st.conns.get(slot) === c) st.conns.delete(slot);
-    },
-    _h: {},
-    _q: [],
-    _emit(ev, arg) {
-      if (ev === 'data' && !(c._h.data && c._h.data.length)) { c._q.push(arg); return; }
-      for (const fn of (c._h[ev] || [])) { try { fn(arg); } catch (e) { console.error(e); } }
-    }
-  };
-  return c;
-}
-
-// 中継につなぐ（席を取る）。成功なら WebSocket、席が使用中なら null、失敗なら例外
-async function openSocket(st, k, roomId) {
-  if (!st.pw) throw new Error('部屋の合言葉が設定されていません');
-  if (!st.auth) st.auth = await authOf(roomId, st.pw);
-  return new Promise((res, rej) => {
-    let done = false;
-    const ws = new WebSocket(wsUrl(st.auth, roomId, k, st.p2p));
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      try { ws.close(); } catch (e) {}
-      rej(new Error('中継サーバーに接続できません（時間切れ）'));
-    }, CLAIM_TIMEOUT_MS);
-    ws.onmessage = ev => {
-      let m;
-      st.lastSeen = Date.now();          // 何か届いた＝つながっている（生きているかの確認に使う）
-      try { m = JSON.parse(ev.data); } catch (e) { return; }
-      if (!done && m.t === 'welcome') { done = true; clearTimeout(timer); res(ws); return; }
-      onMsg(st, m);
-    };
-    ws.onclose = ev => {
-      if (!done) {
-        done = true; clearTimeout(timer);
-        if (ev.code === 4409) res(null);
-        else rej(new Error('部屋に入れませんでした（合言葉が違うか、通信できません。コード ' + ev.code + '）'));
-        return;
-      }
-      if (st.ws === ws) onDrop(st);
-    };
-    ws.onerror = () => {};
+let peerJsReady = null;
+function loadPeerJs() {
+  if (window.Peer) return Promise.resolve();
+  if (peerJsReady) return peerJsReady;
+  peerJsReady = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = PEERJS_URL;
+    s.onload = () => (window.Peer ? res() : rej(new Error('通信部品の読み込みに失敗しました')));
+    s.onerror = () => { peerJsReady = null; rej(new Error('通信部品を読み込めません。インターネットの接続を確認してください')); };
+    document.head.appendChild(s);
   });
+  return peerJsReady;
 }
 
-function onMsg(st, m) {
-  if (!m || typeof m !== 'object') return;
-  if (m.t === 'pong') { st.pongSeen = true; return; }   // 中継が生きていると確かめられた（新しい中継のみ返す）
-  if (m.t === 'roster') {
-    const next = new Set((m.slots || []).filter(s => s !== st.slot));
-    for (const s of [...st.roster]) if (!next.has(s)) goOffline(st, s);
-    for (const s of next) goOnline(st, s);
-    st.roster = next;
-    return;
-  }
-  if (m.t === 'msg') {
-    const c = connFor(st, m.from, true);
-    c._emit('data', m.data);
-    return;
-  }
-  if (m.t === 'snapshot') {
-    if (st.onSnap) { try { st.onSnap(m.entries || [], !!m.end, !!m.limited); } catch (e) { console.error(e); } }
-    return;
-  }
-  if (m.t === 'notice') { showLimitBanner(m.text); return; }
-}
-
-// 読み取り上限のお知らせを、画面の上に出す（短い時間だけ。何度も出さないように間をあける）
-let limitBannerAt = 0;
-function showLimitBanner(text) {
+// 通信の経路（STUN：直接つなぐ。TURN：直接つながらないときの中継）
+function iceConfig() {
+  const iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   try {
-    const now = Date.now();
-    if (now - limitBannerAt < 60000) return;
-    limitBannerAt = now;
-    let el = document.getElementById('voxelLimitBanner');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'voxelLimitBanner';
-      el.setAttribute('role', 'status');
-      el.style.cssText = 'position:fixed;left:50%;top:env(safe-area-inset-top,0px);transform:translateX(-50%);margin-top:8px;max-width:92vw;z-index:10000;background:rgba(40,30,0,.92);color:#ffe9a8;font:13px/1.5 sans-serif;padding:8px 14px;border-radius:8px;pointer-events:none;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.4)';
-      document.body.appendChild(el);
-    }
-    el.textContent = text;
-    el.style.display = 'block';
-    clearTimeout(el._t);
-    el._t = setTimeout(() => { el.style.display = 'none'; }, 12000);
+    const t = JSON.parse(localStorage.getItem(TURN_KEY) || 'null');
+    if (t && t.url) iceServers.push({ urls: t.url, username: t.user || undefined, credential: t.pass || undefined });
+  } catch (e) {}
+  return { iceServers, iceCandidatePoolSize: 4 };
+}
+
+// PeerJS の接続を、core が使う形（peer・open・send・on・close）に包む
+// 接続の様子を、画面の診断ログ（VoxelDebug）に残す（原因の特定用。通信の動きは変えない）
+function tlog(m) { try { if (window.VoxelDebug) VoxelDebug.log('通信（部屋）', m); } catch (e) {} }
+function watchIce(c, name) {
+  try {
+    const pc = c.peerConnection;
+    if (!pc || !pc.addEventListener) return;
+    pc.addEventListener('iceconnectionstatechange', () => tlog('相手 ' + name + ' の経路：' + pc.iceConnectionState));
   } catch (e) {}
 }
-function connFor(st, slot, incoming) {
-  let c = st.conns.get(slot);
-  if (c) return c;
-  c = makeConn(st, slot, st.room);
-  st.conns.set(slot, c);
-  if (incoming) {
-    if (st.onConn) st.onConn(c); else st.pending.push(c);
-    c.open = true;
-    c._emit('open');
-  } else {
-    c.open = st.roster.has(slot);
-  }
-  return c;
-}
-function goOnline(st, slot) {
-  const c = st.conns.get(slot);
-  if (c && !c.open) { c.open = true; c._emit('open'); }
-}
-function goOffline(st, slot) {
-  const c = st.conns.get(slot);
-  if (!c) return;
-  c.open = false;
-  st.conns.delete(slot);
-  c._emit('close');
-}
-function onDrop(st) {
-  st.ws = null;
-  const list = [...st.conns.values()];
-  st.conns.clear();
-  st.roster = new Set();
-  for (const c of list) { c.open = false; c._emit('close'); }
-  tlog('中継から切れました（自動で席を取り直します）');
-  if (!st.closed) scheduleReconnect(st);
-}
-// つなぎ直す。席がまだ使用中（古い接続が中継から消えていない）なら、消えるまで何度でも取り直す
-function scheduleReconnect(st, tries, errored) {
-  const n = tries || 0;
-  // 入れなかったとき（上限・通信エラー）は、間隔を少しずつ延ばす（何度も接続して上限を使い切らないように）
-  const wait = errored
-    ? Math.min(RECONNECT_MS * Math.pow(2, Math.min(n, 4)), 48000)
-    : Math.min(RECONNECT_MS + n * 1000, 8000);
-  setTimeout(() => {
-    if (st.closed || st.ws) return;
-    openSocket(st, st.slot, st.room).then(ws => {
-      if (st.closed) { if (ws) { try { ws.close(); } catch (e) {} } return; }
-      if (!ws) {
-        if (n % 5 === 0) tlog('席 ' + (st.slot + 1) + ' がまだ使用中です。消えるまで取り直します');
-        if (n < MAX_TAKEN_TRIES) scheduleReconnect(st, n + 1);
-        else { tlog('席が戻らなかったので、つなぎ直しを止めました（入り直してください）'); st.closed = true; }
-        return;
-      }
-      st.ws = ws;
-      st.lastSeen = Date.now();
-      tlog('中継に戻りました');
-      for (const f of st.readyFns) { try { f(); } catch (e) { console.error(e); } }
-    }).catch(() => scheduleReconnect(st, n + 1, true));
-  }, wait);
-}
-
-// 今のつながりを、生きていないものとして捨てて、すぐつなぎ直す（閉じる合図が届かないこともあるので、先に手放す）
-function dropNow(st, why) {
-  if (!st.ws) return;
-  const dead = st.ws;
-  tlog(why);
-  try { dead.close(); } catch (e) {}
-  onDrop(st);
-}
-// 定期的に生きているか確かめる。新しい中継は ping に pong を返す（古い中継では何もしない）
-function heartbeat(st) {
-  if (st.closed || !st.ws || st.ws.readyState !== 1) return;
-  if (st.pongSeen && Date.now() - st.lastSeen > DEAD_MS) {
-    dropNow(st, '中継からの応答が止まったので、つなぎ直します');
-    return;
-  }
-  try { st.ws.send(JSON.stringify({ ping: 1 })); } catch (e) {}
-}
-
-function createTransport(opts) {
-  const st = {
-    p2p: !!(opts && opts.p2p),
-    ws: null, room: null, slot: null,
-    conns: new Map(), roster: new Set(),
-    onConn: null, pending: [], closed: false,
-    onSnap: null, readyFns: [],
-    pw: '', auth: null,
-    lastSeen: 0, pongSeen: false, hb: null, hiddenAt: 0
+function wrapConn(c, name) {
+  try {
+    watchIce(c, name);
+    c.on('open', () => tlog('相手 ' + name + ' とつながりました'));
+    c.on('close', () => tlog('相手 ' + name + ' とのつながりが切れました'));
+    c.on('error', e => tlog('相手 ' + name + ' との通信エラー：' + ((e && e.type) || e)));
+  } catch (e) {}
+  return {
+    peer: name,
+    get open() { return !!c.open; },
+    get bufferedAmount() { const dc = c.dataChannel; return dc ? (dc.bufferedAmount || 0) : 0; },
+    send(m) { c.send(m); },
+    on(ev, fn) { c.on(ev, fn); },
+    close() { try { c.close(); } catch (e) {} }
   };
-  // 画面が長く隠れていた後（スリープ・別アプリから戻った時）は、古いつながりを捨てて取り直す
-  if (typeof document !== 'undefined' && document.addEventListener) {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') { st.hiddenAt = Date.now(); return; }
-      const was = st.hiddenAt;
-      st.hiddenAt = 0;
-      if (was && Date.now() - was > 3000 && st.ws && !st.closed) dropNow(st, '画面が戻ったので、中継につなぎ直します');
-    });
-  }
+}
+function stripPrefix(full) { return String(full || '').startsWith(PREFIX) ? String(full).slice(PREFIX.length) : String(full || ''); }
+
+function createTransport() {
   const t = {
+    peer: null,
     myId: '',
     lastError: '',
+    _onConn: null,
+    _pending: [],
 
-    // 部屋の合言葉を渡す（席を取る前に呼ぶ）
-    setRoomPassword(pw) { st.pw = String(pw || ''); st.auth = null; },
-
-    // 席を取る（取れたら true。使用中なら false）
+    // 席を取る（取れたら true）
     async claimSlot(k, roomId) {
-      let ws;
-      try {
-        ws = await openSocket(st, k, roomId);
-      } catch (e) {
-        t.lastError = e.message;
-        tlog(e.message);
-        throw new Error(e.message);
-      }
-      if (!ws) { tlog('席 ' + (k + 1) + ' はほかの人が使っています'); return false; }
-      st.ws = ws; st.room = roomId; st.slot = k; st.closed = false;
-      st.lastSeen = Date.now();
-      if (!st.hb) st.hb = setInterval(() => heartbeat(st), HB_MS);
-      t.lastError = '';
-      t.myId = roomId + '-' + k;
-      tlog('席 ' + (k + 1) + ' を取りました');
-      return true;
+      await loadPeerJs();
+      const id = PREFIX + roomId + '-' + k;
+      return new Promise((res, rej) => {
+        let done = false;
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          try { p.destroy(); } catch (e) {}
+          t.lastError = '仲介サービスに接続できません（時間切れ）';
+          tlog('席 ' + (k + 1) + ' の取得が時間切れになりました（仲介サービスに届かない可能性）');
+          rej(new Error(t.lastError));
+        }, CLAIM_TIMEOUT_MS);
+        const p = new window.Peer(id, { debug: 0, config: iceConfig() });
+        tlog('席 ' + (k + 1) + ' を取りに行きます（' + roomId + '）');
+        p.on('open', () => {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          t.peer = p; t.myId = id;
+          tlog('席 ' + (k + 1) + ' を取りました');
+          // 席を取ったあとは、相手からの接続を受け付ける
+          p.on('connection', c => {
+            const w = wrapConn(c, stripPrefix(c.peer));
+            if (t._onConn) t._onConn(w); else t._pending.push(w);
+          });
+          p.on('disconnected', () => { tlog('仲介サービスから切れました（再接続します）'); setTimeout(() => { try { p.reconnect(); } catch (e) {} }, 3000); });
+          // 相手が見つからない等のエラーは、そのつど自動で再試行されるので、ここでは記録だけ
+          p.on('error', e => { t.lastError = (e && e.type) || 'error'; tlog('通信エラー：' + t.lastError); });
+          res(true);
+        });
+        p.on('error', e => {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          try { p.destroy(); } catch (x) {}
+          if (e && e.type === 'unavailable-id') { tlog('席 ' + (k + 1) + ' はほかの人が使っています'); res(false); }
+          else { t.lastError = (e && e.type) || 'error'; tlog('席 ' + (k + 1) + ' を取れませんでした：' + t.lastError); rej(new Error(t.lastError)); }
+        });
+      });
     },
-
-    // 部屋の内容の保存（段階A）
-    storePut(entries) {
-      if (!st.ws || st.ws.readyState !== 1) return false;
-      st.ws.send(JSON.stringify({ store: 'put', entries }));
-      return true;
-    },
-    storeGet() {
-      if (!st.ws || st.ws.readyState !== 1) return false;
-      st.ws.send(JSON.stringify({ store: 'get' }));
-      return true;
-    },
-    onSnapshot(fn) { st.onSnap = fn; },
-    onReady(fn) { st.readyFns.push(fn); },
-    isReady() { return !!(st.ws && st.ws.readyState === 1); },
 
     onConnection(fn) {
-      st.onConn = fn;
-      while (st.pending.length) fn(st.pending.shift());
+      t._onConn = fn;
+      while (t._pending.length) fn(t._pending.shift());
     },
 
     // 相手へつなぐ（remoteId は「部屋ID-席番号」）
     connect(remoteId) {
-      if (!st.ws) throw new Error('まだ席を取っていません');
-      const slot = Number(String(remoteId).split('-').pop());
-      return connFor(st, slot, false);
+      if (!t.peer) throw new Error('まだ席を取っていません');
+      const c = t.peer.connect(PREFIX + remoteId, { reliable: true });
+      return wrapConn(c, String(remoteId));
     },
 
     // 通信をすべて閉じて、席を空ける
     close() {
-      st.closed = true;
-      if (st.hb) { clearInterval(st.hb); st.hb = null; }
-      try { if (st.ws) st.ws.close(); } catch (e) {}
-      st.ws = null; st.conns.clear(); st.roster = new Set();
-      st.onConn = null; st.pending = [];
-      t.myId = '';
+      try { if (t.peer) t.peer.destroy(); } catch (e) {}
+      t.peer = null; t.myId = ''; t._onConn = null; t._pending = [];
     }
   };
   return t;
 }
 
-const api = { createTransport };
+const api = { createTransport, loadPeerJs, iceConfig, PREFIX };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
-else root.VoxelRTTransport = api;
+else root.VoxelRTTransportPeer = api;   // 既定（PeerJS＋GitHub）
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -13,7 +13,17 @@
 
 const L = window.VoxelRTLogic;
 const VR = window.VoxelRT;
-const TR = window.VoxelRTTransport;
+// 通信の方法：'peer'（既定：PeerJS＋GitHub）／'relay'（中継サーバー）。設定は端末ごと
+const NET_KEY = 'voxelcraft_net_mode_v1';
+function netMode() { try { return localStorage.getItem(NET_KEY) === 'relay' ? 'relay' : 'peer'; } catch (e) { return 'peer'; } }
+const TR = {
+  createTransport(opts) {
+    const relay = netMode() === 'relay';
+    const impl = relay ? window.VoxelRTTransportRelay : window.VoxelRTTransportPeer;
+    if (!impl) throw new Error(relay ? '中継の部品（voxel-rt-transport-relay.js）が読み込まれていません' : '通信の部品（voxel-rt-transport.js）が読み込まれていません');
+    return impl.createTransport(opts);
+  }
+};
 const roomHooks = [];          // 部屋に入ったとき（fn(rm)）・出たとき（fn(null)）に呼ぶ。ブロック・保存・アバターなどの各モジュール用
 function fireRoom(rm) {
   for (const fn of roomHooks) { try { fn(rm); } catch (e) { console.error(e); } }
@@ -839,9 +849,10 @@ async function joinRoom(roomId, password, name) {
   // 段階2：非サーバー設定がオンなら、プレイヤー同士で直接つなぐ（案内役のサーバーは連絡の橋渡しだけ）
   // 手動接続（サーバーなし）の部屋が用意してあれば、それを使う
   const manual = window.VoxelRTManual ? VoxelRTManual.takeTransport(roomId) : null;
-  const useP2P = !manual && !!(window.VoxelRTP2P && window.VoxelNonServer && VoxelNonServer.nsOn && VoxelNonServer.nsOn());
+  const relayMode = netMode() === 'relay';
+  const useP2P = !manual && relayMode && !!(window.VoxelRTP2P && window.VoxelNonServer && VoxelNonServer.nsOn && VoxelNonServer.nsOn());
   const tp = manual || (useP2P ? VoxelRTP2P.createTransport() : TR.createTransport());
-  tp.setRoomPassword(password);
+  if (tp.setRoomPassword) tp.setRoomPassword(password);   // PeerJS 版は、合言葉の確かめを core で行うので、受け取らなくてよい
   // 招待コードで入った人は「部屋を作った人」ではないので、全体の記録をホストから受け取る
   const asJoiner = !!(manual && manual.mode === 'join');
   const rm = (asJoiner && VR.join ? VR.join : VR.create)({ roomId, password, name: myName, transport: tp });
@@ -859,7 +870,8 @@ async function joinRoom(roomId, password, name) {
     updateButtons();
     return;
   }
-  try { if (window.VoxelRTServer) serverSync = VoxelRTServer.attach(rm, tp); } catch (e) { console.error(e); }
+  // 中継サーバーの保存は、中継の方法を選んだときだけ（PeerJS＋GitHub では GitHub の保存が担当）
+  try { if (window.VoxelRTServer && relayMode && !manual) serverSync = VoxelRTServer.attach(rm, tp); } catch (e) { console.error(e); }
   fireRoom(rm);
   saveLast(roomId, password);
   quietUntil = Date.now() + QUIET_MS;
