@@ -837,10 +837,14 @@ async function joinRoom(roomId, password, name) {
   nameIn.value = myName;
   remotes.clear();
   // 段階2：非サーバー設定がオンなら、プレイヤー同士で直接つなぐ（案内役のサーバーは連絡の橋渡しだけ）
-  const useP2P = !!(window.VoxelRTP2P && window.VoxelNonServer && VoxelNonServer.nsOn && VoxelNonServer.nsOn());
-  const tp = useP2P ? VoxelRTP2P.createTransport() : TR.createTransport();
+  // 手動接続（サーバーなし）の部屋が用意してあれば、それを使う
+  const manual = window.VoxelRTManual ? VoxelRTManual.takeTransport(roomId) : null;
+  const useP2P = !manual && !!(window.VoxelRTP2P && window.VoxelNonServer && VoxelNonServer.nsOn && VoxelNonServer.nsOn());
+  const tp = manual || (useP2P ? VoxelRTP2P.createTransport() : TR.createTransport());
   tp.setRoomPassword(password);
-  const rm = VR.create({ roomId, password, name: myName, transport: tp });
+  // 招待コードで入った人は「部屋を作った人」ではないので、全体の記録をホストから受け取る
+  const asJoiner = !!(manual && manual.mode === 'join');
+  const rm = (asJoiner && VR.join ? VR.join : VR.create)({ roomId, password, name: myName, transport: tp });
   transport = tp; room = rm;
   wireRoom(rm);
   setStatus('部屋に入っています…');
