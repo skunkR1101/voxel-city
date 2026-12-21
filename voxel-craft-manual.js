@@ -100,6 +100,10 @@ function buildPanel() {
       refs.room, refs.pw, refs.name,
       el('h3', { text: 'この端末の通信の方法' }),
       netRow(),
+      el('h3', { text: '続きのURL（いつでも同じ部屋に入れるリンク）' }),
+      el('p', { class: 'warn', text: 'URLには部屋IDと合言葉が入ります。信頼できる人にだけ渡してください。開くと、そのまま部屋に入ります（PeerJS・中継の部屋）。手動接続の部屋は、ホストが部屋を開いていないと入れません。' }),
+      el('div', {}, [el('button', { text: '続きのURLを作る', class: 'sub', on: onMakeUrl }), el('button', { text: 'URLをコピー', class: 'sub', on: () => copyTo(refs.urlOut) })]),
+      refs.urlOut = el('textarea', { readonly: 'readonly', placeholder: '部屋IDと合言葉を入れて「続きのURLを作る」を押すと、ここに出ます' }),
       el('h3', { text: '部屋を作る人（ホスト）' }),
       refs.hostBtn,
       el('div', {}, [refs.inviteBtn, refs.copyInvite]),
@@ -121,6 +125,14 @@ function buildPanel() {
     ])
   ]);
   document.body.appendChild(panel);
+}
+
+function onMakeUrl() {
+  const v = roomOk(); if (!v) return;
+  const L = window.VoxelRTLogic;
+  if (!L || !L.makeInvite) { say('URLを作る部品が読み込まれていません', true); return; }
+  refs.urlOut.value = L.makeInvite(location.href, v.id, v.pw);
+  say('URLを作りました。ほかの端末では、このURLを開くとそのまま入れます（その端末にもGitHubのトークンが必要です）');
 }
 
 async function onHostOpen() {
