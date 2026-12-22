@@ -871,7 +871,8 @@ async function joinRoom(roomId, password, name) {
     return;
   }
   // 中継サーバーの保存は、中継の方法を選んだときだけ（PeerJS＋GitHub では GitHub の保存が担当）
-  try { if (window.VoxelRTServer && relayMode && !manual) serverSync = VoxelRTServer.attach(rm, tp); } catch (e) { console.error(e); }
+  // 非サーバー（プレイヤー同士で直接つなぐ）のときは、保存サーバーへの2秒ごとの送信をしない（全体の走査と大きな文字列の変換で画面がカクついていたため）
+  try { if (window.VoxelRTServer && relayMode && !manual && !useP2P) serverSync = VoxelRTServer.attach(rm, tp); } catch (e) { console.error(e); }
   fireRoom(rm);
   saveLast(roomId, password);
   quietUntil = Date.now() + QUIET_MS;

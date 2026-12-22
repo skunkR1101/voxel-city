@@ -317,13 +317,34 @@ function extSync(room) {
     else lastSeen.set(EXT_K, after);
   }, e => { extBusy = false; console.error(e); });
 }
+// 変更の印：この端末で保存の中身が書き換わった回数（setItem / removeItem を数える）
+// 書き換わっていなければ、大きい文字列を読み直して比べなくてよい（定期チェックの負担を減らす）
+let lsWrites = 0, lastLsWrites = -1;
+(function countLsWrites() {
+  try {
+    const P = window.Storage && Storage.prototype;
+    if (!P || P.setItem.__vcCount) return;
+    const si = P.setItem, ri = P.removeItem;
+    P.setItem = function (k, v) { lsWrites++; return si.call(this, k, v); };
+    P.removeItem = function (k) { lsWrites++; return ri.call(this, k); };
+    P.setItem.__vcCount = true;
+  } catch (e) { /* 数えられなければ、毎回読み直す（従来どおり） */ }
+})();
+let lastRemoteSig = '';
+
 function checkLive(room) {
   if (rm !== room) return;
   if (window.VoxelRTUnify && VoxelRTUnify.busy()) { hideBanner(); return; }
   assembleBlobs(room);
-  pushLocal(room);
+  // この端末の保存が変わったときだけ、部屋へ出す（大きい文字列の読み直しを毎回しない）
+  const localChanged = lsWrites !== lastLsWrites;
+  if (localChanged) { lastLsWrites = lsWrites; pushLocal(room); }
   extSync(room);
   autoApply(room);
+  // 部屋の記録に動きがなく、この端末も変わっていなければ、相手の変更の比べ直しは省く
+  const sig = room.dig.n + ':' + room.dig.x;
+  if (!localChanged && sig === lastRemoteSig) return;
+  lastRemoteSig = sig;
   const diffs = remoteDiffs(room);
   if (!Object.keys(diffs).length) { hideBanner(); return; }
   showBanner(room);   // 道路などの変更だけ、設定メニュー内の表示で知らせる
@@ -379,6 +400,7 @@ function attach(room) {
   outQ = []; if (outTimer) { clearTimeout(outTimer); outTimer = null; }
   rm = room || null;
   lastSeen.clear(); sentFp.clear();
+  lastRemoteSig = ''; lastLsWrites = -1;
   hideBanner();
   if (!rm) return;
   loadFps();
